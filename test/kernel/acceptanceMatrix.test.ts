@@ -7,6 +7,7 @@ import { verifyMatrix as verifyEvidenceMatrix } from "../../scripts/ci/acceptanc
 
 const verifier = resolve("scripts/ci/verify-matrix.mjs");
 const candidate = { sourceCommit: "a".repeat(40), version: "1.2.3", vsixSha256: "b".repeat(64) };
+type Manifest = Partial<typeof candidate>;
 const systems = [
   { os: "ubuntu-24.04", platform: "linux", arch: "x64" },
   { os: "windows-2025", platform: "win32", arch: "x64" },
@@ -23,10 +24,10 @@ const stageNames = [
 const corpus = { files: 14, editSaveChecks: 42, durationMs: 80, peakWorkingSetBytes: 4_096 };
 const workspace = { notes: 20_000, images: 4_200, writerOperations: 1, durationMs: 90 };
 
-function passingSummary({ platform, arch, editor }: typeof cells[number]) {
+function passingSummary({ platform, arch, editor }: typeof cells[number], manifest: Manifest = candidate) {
   return {
-    sourceCommit: candidate.sourceCommit,
-    vsixSha256: candidate.vsixSha256,
+    sourceCommit: manifest.sourceCommit,
+    vsixSha256: manifest.vsixSha256,
     platform,
     arch,
     editor,
@@ -53,14 +54,14 @@ type MatrixFixture = {
   verify: () => ReturnType<typeof verifyMatrix>;
 };
 
-function withMatrix(test: (fixture: MatrixFixture) => void) {
+function withMatrix(test: (fixture: MatrixFixture) => void, manifest: Manifest = candidate) {
   const root = mkdtempSync(join(tmpdir(), "flintmark-matrix-"));
   try {
     const evidence = join(root, "acceptance-evidence");
     const summaryFile = (cell: typeof cells[number]) =>
       join(evidence, `acceptance-${cell.os}-${cell.editor}`, "acceptance", cell.editor, "summary.json");
-    writeJson(join(root, "candidate", "manifest.json"), candidate);
-    for (const cell of cells) writeJson(summaryFile(cell), passingSummary(cell));
+    writeJson(join(root, "candidate", "manifest.json"), manifest);
+    for (const cell of cells) writeJson(summaryFile(cell), passingSummary(cell, manifest));
     const jobSummary = join(root, "job-summary.md");
     test({
       summaryFile,
@@ -112,6 +113,12 @@ test("a matrix can also be verified using an in-memory reader", () => {
   const summaries = new Map(cells.map(cell => [`${cell.os}/${cell.editor}`, passingSummary(cell)]));
   const proof = verifyEvidenceMatrix(candidate, ({ os, editor }) => [summaries.get(`${os}/${editor}`)]);
   assert.deepEqual(proof.rows, cells.map(cell => ({ ...cell, passed: true, corpus, workspace })));
+});
+
+test("matching omissions of both candidate identities cannot verify an in-memory matrix", () => {
+  const incompleteManifest = { version: "1.2.3" };
+  assert.throws(() => verifyEvidenceMatrix(incompleteManifest, cell => [passingSummary(cell, incompleteManifest)]),
+    /Candidate source commit is required/);
 });
 
 type Summary = ReturnType<typeof passingSummary>;
@@ -171,6 +178,16 @@ test("duplicate summaries cannot produce a passing proof", () => {
     writeJson(join(dirname(fixture.summaryFile(cell)), "duplicate", "summary.json"), passingSummary(cell));
     assertRejected(fixture, /ubuntu-24\.04\/vscode: Expected exactly one summary/);
   });
+});
+
+test("a missing candidate digest in both manifest and summaries cannot produce a passing proof", () => {
+  const manifest = { sourceCommit: candidate.sourceCommit, version: candidate.version };
+  withMatrix(fixture => assertRejected(fixture, /Candidate VSIX digest is required/), manifest);
+});
+
+test("a missing candidate source in both manifest and summaries cannot produce a passing proof", () => {
+  const manifest = { vsixSha256: candidate.vsixSha256, version: candidate.version };
+  withMatrix(fixture => assertRejected(fixture, /Candidate source commit is required/), manifest);
 });
 
 if (failed) process.exitCode = 1;

@@ -178,6 +178,13 @@ export function startRun({ sourceCommit, vsixSha256, version, platform, arch, ed
   return { desktop: undefined, sourceCommit, vsixSha256, version, platform, arch, editor, stages: [], passed: false };
 }
 
+function checkCandidateIdentity({ sourceCommit, vsixSha256 }) {
+  assert(typeof sourceCommit === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceCommit),
+    "Candidate source commit is required and must be a Git object ID");
+  assert(typeof vsixSha256 === "string" && /^[a-f0-9]{64}$/i.test(vsixSha256),
+    "Candidate VSIX digest is required and must be a SHA-256 digest");
+}
+
 function checkCompletedRun(report, expected) {
   assert.equal(report.diagnosticOrder, undefined, "Diagnostic ordering is not release acceptance");
   assert.equal(report.passed, true, "Run must have passed");
@@ -194,6 +201,7 @@ function checkCompletedRun(report, expected) {
 }
 
 export function completeRun(report, expected) {
+  checkCandidateIdentity(expected);
   const completed = { ...report, passed: true };
   checkCompletedRun(completed, expected);
   return completed;
@@ -206,7 +214,9 @@ const hostedSystems = [
   { os: "macos-15", platform: "darwin", arch: "arm64" },
 ];
 
-export function verifyMatrix({ sourceCommit, version, vsixSha256 }, readSummaries) {
+export function verifyMatrix(candidate, readSummaries) {
+  checkCandidateIdentity(candidate);
+  const { sourceCommit, version, vsixSha256 } = candidate;
   const rows = [];
   for (const system of hostedSystems) {
     for (const editor of acceptanceEditors) {
