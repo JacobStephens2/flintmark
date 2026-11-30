@@ -47,6 +47,14 @@ no-overwrite rules.
 The [Note-folder creation module](src/extension/vault/noteFolderCreation.ts)
 owns naming and creation policy behind a host-independent interface.
 
+## Release acceptance evidence
+
+The stage records and validated measurements that establish whether one candidate
+VSIX passed the required editor runs and the complete OS/editor matrix.
+
+The [Release acceptance evidence module](scripts/ci/acceptanceEvidence.mjs)
+defines the stage plan, validates run evidence, and produces the matrix proof.
+
 ## Save barrier
 
 The handshake that asks every ready Live Preview peer of one document to submit
