@@ -32,7 +32,8 @@ const executeDocumentHistory = (async (command, document) => {
     await vscode.commands.executeCommand("workbench.action.blur");
   }
 
-  if (!isTargetActive()) {
+  const activateTarget = async () => {
+    if (isTargetActive()) return;
     // Prefer a visible preview so activating it leaves the other panes in view.
     const groups = vscode.window.tabGroups.all;
     const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
@@ -42,13 +43,56 @@ const executeDocumentHistory = (async (command, document) => {
     } else {
       await vscode.window.showTextDocument(document);
     }
-  }
+  };
 
+  await activateTarget();
   if (!isTargetActive()) return;
-  // Let native history use the selected tab while the preview acquires focus.
-  // An already-active preview keeps keyboard focus for consecutive shortcuts.
-  await vscode.commands.executeCommand(command);
-  if (switching && isTargetActive()) {
+
+  let placeholder: vscode.TextDocument | undefined;
+  let replacedTab: vscode.Tab | undefined;
+  try {
+    const competingEditor = vscode.window.activeTextEditor;
+    if (competingEditor && competingEditor.document !== document) {
+      // Monaco can still report text focus after the preview tab is active.
+      // Showing a clean untitled document detaches the stale editor model.
+      const column = competingEditor.viewColumn;
+      if (column === undefined) return;
+      placeholder = await vscode.workspace.openTextDocument({});
+      replacedTab = vscode.window.tabGroups.all.find(group => group.viewColumn === column)?.activeTab;
+      await vscode.window.showTextDocument(placeholder, { viewColumn: column, preserveFocus: true, preview: false });
+      await activateTarget();
+    }
+
+    const activeDocument = vscode.window.activeTextEditor?.document;
+    if (!isTargetActive() || (activeDocument && activeDocument !== document)) return;
+    // An already-active preview keeps keyboard focus for consecutive shortcuts.
+    await vscode.commands.executeCommand(command);
+  } finally {
+    if (placeholder) {
+      const placeholderUri = placeholder.uri.toString();
+      const tab = vscode.window.tabGroups.all.flatMap(group => group.tabs).find(
+        tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === placeholderUri,
+      );
+      if (tab && !tab.isDirty) {
+        try {
+          // Closing a selected tab can reveal an adjacent tab instead of the
+          // previously selected one, depending on the user's settings.
+          if (tab.isActive && replacedTab && tab.group.tabs.includes(replacedTab)) {
+            const options = { viewColumn: tab.group.viewColumn, preserveFocus: true };
+            const input = replacedTab.input;
+            if (input instanceof vscode.TabInputText) {
+              await vscode.commands.executeCommand("vscode.openWith", input.uri, "default", options);
+            } else if (input instanceof vscode.TabInputTextDiff) {
+              await vscode.commands.executeCommand("vscode.diff", input.original, input.modified, replacedTab.label, options);
+            }
+          }
+        } finally {
+          await vscode.window.tabGroups.close(tab, true);
+        }
+      }
+    }
+  }
+  if ((switching || placeholder) && isTargetActive()) {
     await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
   }
 }) satisfies SynchronizationOptions["executeHistory"];
