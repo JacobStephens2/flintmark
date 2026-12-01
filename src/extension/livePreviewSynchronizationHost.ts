@@ -20,10 +20,9 @@ const executeDocumentHistory = (async (command, document) => {
     return isLivePreviewTab(input, uri) || (input instanceof vscode.TabInputText && input.uri.toString() === uri);
   };
 
-  if (isTargetActive()) {
-    // A workbench input can take focus without changing the active tab.
-    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
-  } else {
+  // Quick Open can intercept history or restore a different tab on dismissal.
+  await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+  if (!isTargetActive()) {
     // Prefer a visible preview so activating it leaves the other panes in view.
     const groups = vscode.window.tabGroups.all;
     const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
@@ -34,6 +33,11 @@ const executeDocumentHistory = (async (command, document) => {
       await vscode.window.showTextDocument(document);
     }
   }
+
+  if (!isTargetActive()) return;
+  // Opening a tab can activate its group without moving keyboard focus.
+  // Native history gives the focused editor priority over the active tab.
+  await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
   if (isTargetActive()) await vscode.commands.executeCommand(command);
 }) satisfies SynchronizationOptions["executeHistory"];
 

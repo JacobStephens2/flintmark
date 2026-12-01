@@ -89,8 +89,9 @@ try {
    try { await until(async()=>await content(frame)===expected,'Redo failed to restore exact text'); } catch(error) { fs.writeFileSync(path.join(output,'redo-diagnostic.json'),JSON.stringify({expected,afterUndo,actual:await content(frame)},null,2)); throw error; }
    if (eol === 'LF') {
     // The shortcut can reach the host after focus has moved to Quick Open.
-    await win.locator('.command-center-center').click();
+    await win.keyboard.press(mod+'+p');
     const quickInput = win.locator('.quick-input-widget input:not([type=checkbox])').first();
+    await quickInput.waitFor({state:'visible'});
     await quickInput.focus();
     assert.equal(await quickInput.evaluate(input => input === document.activeElement), true);
     const handled = await frame.locator('.cm-content').evaluate((editor, isMac) =>
