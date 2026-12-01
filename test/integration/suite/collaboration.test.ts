@@ -14,6 +14,59 @@ function collaborationPeer(clientID: string, acknowledge: (peer: Peer, requestId
   return peer;
 }
 
+describe("Live Preview native history", () => {
+  it("undoes and redoes only the requested document while another editor is active", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "flintmark-history-"));
+    const previewUri = vscode.Uri.file(path.join(folder, "a.md"));
+    const sourceUri = vscode.Uri.file(path.join(folder, "b.md"));
+    fs.writeFileSync(previewUri.fsPath, "Preview note");
+    fs.writeFileSync(sourceUri.fsPath, "Source note");
+    const preview = await vscode.workspace.openTextDocument(previewUri);
+    const source = await vscode.workspace.openTextDocument(sourceUri);
+    const subscriptions: vscode.Disposable[] = [];
+    const { host, synchronization } = livePreviewFixture(preview, subscriptions);
+    try {
+      await vscode.commands.executeCommand("vscode.openWith", previewUri, "ofm.livePreview");
+      assert.equal(await host.apply(preview, [{ from: 12, to: 12, insert: " edited" }]), true);
+      const editor = await vscode.window.showTextDocument(source, vscode.ViewColumn.Beside);
+      assert.equal(await editor.edit(edit => edit.insert(source.positionAt(source.getText().length), " edited")), true);
+      await waitForSynchronization(() => source.getText() === "Source note edited", "the source edit");
+      const sourceVersion = source.version;
+      const state = () => ({
+        preview: preview.getText(),
+        source: source.getText(),
+        sourceVersion: source.version,
+      });
+
+      const requestHistory = async (command: "undo" | "redo") => {
+        await vscode.window.showTextDocument(source, editor.viewColumn);
+        await waitForSynchronization(() => vscode.window.activeTextEditor?.document === source, "the active source editor");
+        const before = { preview: preview.version, source: source.version };
+        await synchronization.runHistoryCommand(preview, command);
+        await waitForSynchronization(() => preview.version !== before.preview || source.version !== before.source, command);
+        return state();
+      };
+      const afterUndo = await requestHistory("undo");
+      const afterRedo = await requestHistory("redo");
+
+      assert.deepEqual({ afterUndo, afterRedo }, {
+        afterUndo: { preview: "Preview note", source: "Source note edited", sourceVersion },
+        afterRedo: { preview: "Preview note edited", source: "Source note edited", sourceVersion },
+      });
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose();
+      await preview.save();
+      await source.save();
+      const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(({ input }) =>
+        (input instanceof vscode.TabInputCustom && input.uri.toString() === previewUri.toString()) ||
+        (input instanceof vscode.TabInputText && input.uri.toString() === sourceUri.toString()),
+      );
+      await vscode.window.tabGroups.close(tabs);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
 // Real TextDocuments, change events, WorkspaceEdit version validation and disk
 // writes; only the webview transport is simulated. All CodeMirror imports use
 // the same runtime module instance as the synchronization module.

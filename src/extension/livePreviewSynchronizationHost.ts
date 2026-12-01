@@ -3,6 +3,8 @@ import type { EditHost, EditPeer } from "./livePreviewEditCoordinator";
 import { LivePreviewEditHost, hostDocumentChanges } from "./livePreviewEditHost";
 import { LivePreviewSynchronization } from "./livePreviewSynchronization";
 import type { LivePreviewSynchronizationOptions } from "./livePreviewSynchronization";
+import { isLivePreviewTab, LIVE_PREVIEW_VIEW_TYPE } from "./livePreviewTab";
+import { SerialQueue } from "./serialQueue";
 
 type SynchronizationOptions = LivePreviewSynchronizationOptions<vscode.TextDocument>;
 type HostOptions = Pick<SynchronizationOptions, "notifyConflict" | "notifyRecovery" | "reportError"> & {
@@ -11,11 +13,38 @@ type HostOptions = Pick<SynchronizationOptions, "notifyConflict" | "notifyRecove
   beforeDocumentChange?(document: vscode.TextDocument): void;
 };
 
+const executeDocumentHistory = (async (command, document) => {
+  const uri = document.uri.toString();
+  const isTargetActive = () => {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    return isLivePreviewTab(input, uri) || (input instanceof vscode.TabInputText && input.uri.toString() === uri);
+  };
+
+  if (isTargetActive()) {
+    // A workbench input can take focus without changing the active tab.
+    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  } else {
+    // Prefer a visible preview so activating it leaves the other panes in view.
+    const groups = vscode.window.tabGroups.all;
+    const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
+      groups.find(group => group.tabs.some(tab => isLivePreviewTab(tab.input, uri)));
+    if (group) {
+      await vscode.commands.executeCommand("vscode.openWith", document.uri, LIVE_PREVIEW_VIEW_TYPE, group.viewColumn);
+    } else {
+      await vscode.window.showTextDocument(document);
+    }
+  }
+  if (isTargetActive()) await vscode.commands.executeCommand(command);
+}) satisfies SynchronizationOptions["executeHistory"];
+
 /** Attach Live Preview synchronization to VS Code's TextDocument lifecycle. */
 export function createLivePreviewSynchronization<Peer extends EditPeer>(options: HostOptions) {
+  // Activation and dispatch share the workbench across document edit queues.
+  const historyQueue = new SerialQueue();
   const synchronization = new LivePreviewSynchronization<vscode.TextDocument, Peer>({
     host: options.host ?? new LivePreviewEditHost(),
-    executeHistory: options.executeHistory ?? (command => vscode.commands.executeCommand(command)),
+    executeHistory: options.executeHistory ?? ((command, document) =>
+      historyQueue.run("workbench", () => executeDocumentHistory(command, document))),
     forceSave: document => vscode.commands.executeCommand("workbench.action.files.save", document.uri),
     notifyConflict: options.notifyConflict,
     notifyRecovery: options.notifyRecovery,

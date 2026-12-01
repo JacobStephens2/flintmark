@@ -2,6 +2,7 @@ import { noteLinkTarget, noteLinkCandidates } from "./noteLinkTarget";
 import * as vscode from "vscode";
 import type { LivePreviewSynchronization } from "./livePreviewSynchronization";
 import { createLivePreviewSynchronization } from "./livePreviewSynchronizationHost";
+import { isLivePreviewTab } from "./livePreviewTab";
 import { VaultIndexService } from "./vault";
 import { ImageIndexService } from "./vault/imageIndexService";
 import { DEFAULT_THEME_ID, findTheme } from "./themes";
@@ -729,9 +730,8 @@ export class OfmCustomTextEditorProvider
   ): Promise<void> {
     const key = uri.toString();
     const records = [...(this.panels.get(key)?.values() ?? [])];
-    const hasLiveTab = vscode.window.tabGroups.all.some((group) =>
-      group.tabs.some((tab) => tab.input instanceof vscode.TabInputCustom &&
-        tab.input.viewType === "ofm.livePreview" && tab.input.uri.toString() === key),
+    const hasLiveTab = vscode.window.tabGroups.all.some(group =>
+      group.tabs.some(tab => isLivePreviewTab(tab.input, key)),
     );
     // Switching to source can leave a valid preview tab hidden. Reveal that
     // existing tab; disposing it races the host closing/reopening the same tab.
