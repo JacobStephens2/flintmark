@@ -35,8 +35,9 @@ const executeDocumentHistory = (async (command, document) => {
   }
 
   if (!isTargetActive()) return;
-  // Opening a tab can activate its group without moving keyboard focus.
-  // Native history gives the focused editor priority over the active tab.
+  // Webview focus can be deferred, and native history gives a focused text
+  // input priority over the active tab. Clear that focus before refocusing.
+  await vscode.commands.executeCommand("workbench.action.blur");
   await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
   if (isTargetActive()) await vscode.commands.executeCommand(command);
 }) satisfies SynchronizationOptions["executeHistory"];
