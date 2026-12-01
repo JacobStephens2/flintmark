@@ -20,9 +20,16 @@ const executeDocumentHistory = (async (command, document) => {
     return isLivePreviewTab(input, uri) || (input instanceof vscode.TabInputText && input.uri.toString() === uri);
   };
 
-  // Quick Open can intercept history or restore a different tab on dismissal.
+  const blur = "workbench.action.blur";
+  const activeDocument = vscode.window.activeTextEditor?.document;
+  const startedOnTarget = isTargetActive() && (!activeDocument || activeDocument === document);
+  // Dismissing Quick Open can restore the target tab before the source editor
+  // releases keyboard focus. Clear that focus while the source is still active.
+  if (!startedOnTarget) await vscode.commands.executeCommand(blur);
   await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
-  if (!isTargetActive()) {
+  const needsActivation = !isTargetActive();
+  if (needsActivation) {
+    await vscode.commands.executeCommand(blur);
     // Prefer a visible preview so activating it leaves the other panes in view.
     const groups = vscode.window.tabGroups.all;
     const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
@@ -35,10 +42,13 @@ const executeDocumentHistory = (async (command, document) => {
   }
 
   if (!isTargetActive()) return;
-  // Webview focus can be deferred, and native history gives a focused text
-  // input priority over the active tab. Clear that focus before refocusing.
-  await vscode.commands.executeCommand("workbench.action.blur");
-  await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  if (!startedOnTarget || needsActivation) {
+    // A workbench input can acquire focus while the preview is opening.
+    await vscode.commands.executeCommand(blur);
+    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  }
+
+  // Keep keyboard focus in an already-active preview for the next shortcut.
   if (isTargetActive()) await vscode.commands.executeCommand(command);
 }) satisfies SynchronizationOptions["executeHistory"];
 

@@ -46,13 +46,12 @@ describe("Live Preview native history", () => {
         await waitForSynchronization(() => preview.version !== before.preview || source.version !== before.source, command);
         return state();
       };
-      const afterUndo = await requestHistory("undo");
-      const afterRedo = await requestHistory("redo");
-
-      assert.deepEqual({ afterUndo, afterRedo }, {
-        afterUndo: { preview: "Preview note", source: "Source note edited", sourceVersion },
-        afterRedo: { preview: "Preview note edited", source: "Source note edited", sourceVersion },
-      });
+      assert.deepEqual(await requestHistory("undo"), {
+        preview: "Preview note", source: "Source note edited", sourceVersion,
+      }, "Undo must change only the preview document");
+      assert.deepEqual(await requestHistory("redo"), {
+        preview: "Preview note edited", source: "Source note edited", sourceVersion,
+      }, "Redo must change only the preview document");
     } finally {
       for (const subscription of subscriptions) subscription.dispose();
       await preview.save();
@@ -62,7 +61,8 @@ describe("Live Preview native history", () => {
         (input instanceof vscode.TabInputText && input.uri.toString() === sourceUri.toString()),
       );
       await vscode.window.tabGroups.close(tabs);
-      fs.rmSync(folder, { recursive: true, force: true });
+      // The editor can still release file handles after its tabs close on Windows.
+      await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 });
