@@ -20,16 +20,19 @@ const executeDocumentHistory = (async (command, document) => {
     return isLivePreviewTab(input, uri) || (input instanceof vscode.TabInputText && input.uri.toString() === uri);
   };
 
-  const blur = "workbench.action.blur";
   const activeDocument = vscode.window.activeTextEditor?.document;
   const startedOnTarget = isTargetActive() && (!activeDocument || activeDocument === document);
-  // Dismissing Quick Open can restore the target tab before the source editor
-  // releases keyboard focus. Clear that focus while the source is still active.
-  if (!startedOnTarget) await vscode.commands.executeCommand(blur);
   await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
-  const needsActivation = !isTargetActive();
-  if (needsActivation) {
-    await vscode.commands.executeCommand(blur);
+
+  const switching = !startedOnTarget || !isTargetActive();
+  if (switching) {
+    // Quick Open can restore focus to the source editor. Move it to workbench
+    // chrome before switching groups, since a webview acquires focus asynchronously.
+    await vscode.commands.executeCommand("workbench.action.focusStatusBar");
+    await vscode.commands.executeCommand("workbench.action.blur");
+  }
+
+  if (!isTargetActive()) {
     // Prefer a visible preview so activating it leaves the other panes in view.
     const groups = vscode.window.tabGroups.all;
     const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
@@ -42,14 +45,12 @@ const executeDocumentHistory = (async (command, document) => {
   }
 
   if (!isTargetActive()) return;
-  if (!startedOnTarget || needsActivation) {
-    // A workbench input can acquire focus while the preview is opening.
-    await vscode.commands.executeCommand(blur);
+  // Let native history use the selected tab while the preview acquires focus.
+  // An already-active preview keeps keyboard focus for consecutive shortcuts.
+  await vscode.commands.executeCommand(command);
+  if (switching && isTargetActive()) {
     await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
   }
-
-  // Keep keyboard focus in an already-active preview for the next shortcut.
-  if (isTargetActive()) await vscode.commands.executeCommand(command);
 }) satisfies SynchronizationOptions["executeHistory"];
 
 /** Attach Live Preview synchronization to VS Code's TextDocument lifecycle. */
