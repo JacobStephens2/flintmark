@@ -15,6 +15,7 @@ type HostOptions = Pick<SynchronizationOptions, "notifyConflict" | "notifyRecove
 
 const executeDocumentHistory = (async (command, document) => {
   const uri = document.uri.toString();
+  const focusEditorGroup = "workbench.action.focusActiveEditorGroup";
   const isTargetActive = () => {
     const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
     return isLivePreviewTab(input, uri) || (input instanceof vscode.TabInputText && input.uri.toString() === uri);
@@ -63,9 +64,14 @@ const executeDocumentHistory = (async (command, document) => {
       await activateTarget();
     }
 
+    // Search and other workbench fields can own keyboard focus while the
+    // preview remains selected. Focus its group directly to keep shortcuts
+    // in an already-focused preview and keep native history out of those fields.
+    if (!switching && isTargetActive()) {
+      await vscode.commands.executeCommand(focusEditorGroup);
+    }
     const activeDocument = vscode.window.activeTextEditor?.document;
     if (!isTargetActive() || (activeDocument && activeDocument !== document)) return;
-    // An already-active preview keeps keyboard focus for consecutive shortcuts.
     await vscode.commands.executeCommand(command);
   } finally {
     if (placeholder) {
@@ -92,7 +98,11 @@ const executeDocumentHistory = (async (command, document) => {
       }
     }
     if ((switching || placeholder) && isTargetActive()) {
-      await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+      try {
+        await vscode.commands.executeCommand(focusEditorGroup);
+      } catch (error) {
+        console.error("[ofm] Could not restore Live Preview focus", error);
+      }
     }
   }
 }) satisfies SynchronizationOptions["executeHistory"];

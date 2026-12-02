@@ -88,23 +88,39 @@ try {
    await win.keyboard.press(process.platform==='darwin'?'Meta+Shift+Z':'Control+y');
    try { await until(async()=>await content(frame)===expected,'Redo failed to restore exact text'); } catch(error) { fs.writeFileSync(path.join(output,'redo-diagnostic.json'),JSON.stringify({expected,afterUndo,actual:await content(frame)},null,2)); throw error; }
    if (eol === 'LF') {
-    // The shortcut can reach the host after focus has moved to Quick Open.
+    // The shortcut can reach the host after a workbench input acquires focus.
+    const delayedUndo = async (inputName) => {
+     const handled = await frame.locator('.cm-content').evaluate((editor, isMac) =>
+      !editor.dispatchEvent(new KeyboardEvent('keydown', {
+       key: 'z', code: 'KeyZ', ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true,
+      })),
+     process.platform === 'darwin');
+     assert.ok(handled, 'Live Preview must receive the delayed undo shortcut');
+     await until(async () => await content(frame) === afterUndo, inputName + ' intercepted Live Preview undo');
+    };
+    const redo = async () => {
+     await frame.locator('.cm-content').click();
+     await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+y');
+     await until(async () => await content(frame) === expected, 'Redo failed after a delayed Live Preview undo');
+    };
     await win.keyboard.press(mod+'+p');
     const quickInput = win.locator('.quick-input-widget input:not([type=checkbox])').first();
     await quickInput.waitFor({state:'visible'});
     await quickInput.focus();
     assert.equal(await quickInput.evaluate(input => input === document.activeElement), true);
-    const handled = await frame.locator('.cm-content').evaluate((editor, isMac) =>
-     !editor.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'z', code: 'KeyZ', ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true,
-     })),
-    process.platform === 'darwin');
-    assert.ok(handled, 'Live Preview must receive the delayed undo shortcut');
-    await until(async () => await content(frame) === afterUndo, 'Quick Open intercepted Live Preview undo');
+    await delayedUndo('Quick Open');
     if (await quickInput.isVisible()) await win.keyboard.press('Escape');
-    await frame.locator('.cm-content').click();
-    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+y');
-    await until(async () => await content(frame) === expected, 'Redo failed after a delayed Live Preview undo');
+    await redo();
+
+    await palette(win, 'F1', 'Search: Find in Files');
+    const search = win.locator('textarea[aria-label^="Search: Type Search Term"]');
+    await search.waitFor({state:'visible'});
+    await search.pressSequentially('query');
+    assert.equal(await search.evaluate(input => input === document.activeElement), true);
+    assert.equal(await search.inputValue(), 'query');
+    await delayedUndo('Search');
+    assert.equal(await search.inputValue(), 'query', 'Live Preview undo must leave the search term intact');
+    await redo();
    }
    await win.keyboard.press(mod+'+s');
   }
