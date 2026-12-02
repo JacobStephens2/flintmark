@@ -64,6 +64,7 @@ export class WorkspaceEdit {
   replace(): void {}
 }
 export class TabInputText {}
+export class TabInputTextDiff {}
 export class TabInputCustom {}
 export const env = { appName: "test", openExternal: async () => false };
 

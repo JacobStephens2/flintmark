@@ -91,9 +91,9 @@ const executeDocumentHistory = (async (command, document) => {
         }
       }
     }
-  }
-  if ((switching || placeholder) && isTargetActive()) {
-    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+    if ((switching || placeholder) && isTargetActive()) {
+      await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+    }
   }
 }) satisfies SynchronizationOptions["executeHistory"];
 
