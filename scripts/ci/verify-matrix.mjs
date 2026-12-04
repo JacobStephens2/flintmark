@@ -18,7 +18,8 @@ function summaryFiles(root) {
 
 const proof = verifyMatrix(candidate, ({ os, editor }) => {
   const artifact = path.join(evidenceRoot, `acceptance-${os}-${editor}`);
-  return summaryFiles(artifact).map(readJson);
+  const { sha256 } = readJson(path.join(artifact, "acceptance", "editor.json"));
+  return { summaries: summaryFiles(artifact).map(readJson), archiveSha256: sha256 };
 });
 const proofJson = JSON.stringify(proof, null, 2);
 fs.writeFileSync(path.join(evidenceRoot, "verification.json"), proofJson + "\n");
