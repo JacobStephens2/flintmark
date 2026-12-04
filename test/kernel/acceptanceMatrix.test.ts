@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { verifyMatrix as verifyEvidenceMatrix } from "../../scripts/ci/acceptanceEvidence.mjs";
+import { editorArchive } from "../../scripts/ci/editor-archives.mjs";
 
 const verifier = resolve("scripts/ci/verify-matrix.mjs");
 const candidate = { sourceCommit: "a".repeat(40), version: "1.2.3", vsixSha256: "b".repeat(64) };
@@ -49,6 +50,7 @@ function writeJson(file: string, data: unknown) {
 
 type MatrixFixture = {
   summaryFile: (cell: typeof cells[number]) => string;
+  editorFile: (cell: typeof cells[number]) => string;
   proofFile: string;
   jobSummary: string;
   verify: () => ReturnType<typeof verifyMatrix>;
@@ -58,13 +60,21 @@ function withMatrix(test: (fixture: MatrixFixture) => void, manifest: Manifest =
   const root = mkdtempSync(join(tmpdir(), "flintmark-matrix-"));
   try {
     const evidence = join(root, "acceptance-evidence");
+    const artifact = (cell: typeof cells[number]) => join(evidence, `acceptance-${cell.os}-${cell.editor}`);
     const summaryFile = (cell: typeof cells[number]) =>
-      join(evidence, `acceptance-${cell.os}-${cell.editor}`, "acceptance", cell.editor, "summary.json");
+      join(artifact(cell), "acceptance", cell.editor, "summary.json");
+    const editorFile = (cell: typeof cells[number]) => join(artifact(cell), "acceptance", "editor.json");
     writeJson(join(root, "candidate", "manifest.json"), manifest);
-    for (const cell of cells) writeJson(summaryFile(cell), passingSummary(cell, manifest));
+    for (const cell of cells) {
+      const { editor, platform, arch } = cell;
+      const { sha256 } = editorArchive(editor, platform, arch);
+      writeJson(editorFile(cell), { sha256 });
+      writeJson(summaryFile(cell), passingSummary(cell, manifest));
+    }
     const jobSummary = join(root, "job-summary.md");
     test({
       summaryFile,
+      editorFile,
       proofFile: join(evidence, "verification.json"),
       jobSummary,
       verify: () => verifyMatrix(root, jobSummary),
@@ -93,7 +103,7 @@ function test(name: string, run: () => void) {
   }
 }
 
-test("a complete matrix writes the ordered proof and job summary", () => {
+test("a complete matrix with matching editor pins writes the ordered proof and job summary", () => {
   withMatrix(({ verify, proofFile, jobSummary }) => {
     const result = verify();
     assert.equal(result.status, 0, result.stderr);
@@ -177,6 +187,21 @@ test("duplicate summaries cannot produce a passing proof", () => {
     const cell = cells[0];
     writeJson(join(dirname(fixture.summaryFile(cell)), "duplicate", "summary.json"), passingSummary(cell));
     assertRejected(fixture, /ubuntu-24\.04\/vscode: Expected exactly one summary/);
+  });
+});
+
+test("an editor archive digest that differs from the pin cannot produce a passing proof", () => {
+  withMatrix(fixture => {
+    const { sha256 } = editorArchive("vscodium", "win32", "arm64");
+    writeJson(fixture.editorFile(cells[4]), { sha256 });
+    assertRejected(fixture, /windows-2025\/vscodium: Editor archive SHA-256 mismatch/);
+  });
+});
+
+test("missing editor archive evidence cannot produce a passing proof", () => {
+  withMatrix(fixture => {
+    rmSync(fixture.editorFile(cells[0]));
+    assertRejected(fixture, /ubuntu-24\.04\/vscode: .*editor\.json/);
   });
 });
 
