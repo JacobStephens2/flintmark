@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { editorArchive } from "./editor-archives.mjs";
 
 export const acceptanceEditors = ["vscode", "vscodium", "cursor"];
 export const workspaceWorkload = { notes: 20_000, images: 4_200 };
@@ -214,7 +215,7 @@ const hostedSystems = [
   { os: "macos-15", platform: "darwin", arch: "arm64" },
 ];
 
-export function verifyMatrix(candidate, readSummaries) {
+export function verifyMatrix(candidate, readRunEvidence) {
   checkCandidateIdentity(candidate);
   const { sourceCommit, version, vsixSha256 } = candidate;
   const rows = [];
@@ -222,7 +223,8 @@ export function verifyMatrix(candidate, readSummaries) {
     for (const editor of acceptanceEditors) {
       const cell = { ...system, editor };
       try {
-        const summaries = readSummaries(cell);
+        const { summaries, archiveSha256 } = readRunEvidence(cell);
+        assert.equal(archiveSha256, editorArchive(editor, cell.platform, cell.arch).sha256, "Editor archive SHA-256 mismatch");
         assert.equal(summaries.length, 1, "Expected exactly one summary");
         const [report] = summaries;
         checkCompletedRun(report, { ...cell, sourceCommit, vsixSha256 });

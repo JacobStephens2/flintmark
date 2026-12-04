@@ -91,16 +91,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb
       - name: Download and verify VSCodium
-        run: |
-          url='https://github.com/VSCodium/vscodium/releases/download/1.143.17232/VSCodium-linux-x64-1.143.17232.tar.gz'
-          sha256='ca1895aa040bd91a09c709d79eac7862d8c1aa0237fdc25b503deeb8bcd87efd'
-          archive="$RUNNER_TEMP/codium.tar.gz"
-          install_dir="$RUNNER_TEMP/codium"
-          curl --fail --location --retry 3 --silent --show-error --output "$archive" "$url"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check
-          mkdir -p "$install_dir"
-          tar -xzf "$archive" -C "$install_dir"
-          echo "VSCODE_BIN=$install_dir/codium" >> "$GITHUB_ENV"
+        run: node scripts/ci/download-editor.mjs vscodium
       - name: Integration (L2 — extension activates in a real editor)
         run: npm run test:integration
       - name: E2E (L3 — drives the CM6 webview under xvfb)

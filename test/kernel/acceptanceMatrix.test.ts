@@ -121,14 +121,24 @@ test("a complete matrix with matching editor pins writes the ordered proof and j
 
 test("a matrix can also be verified using an in-memory reader", () => {
   const summaries = new Map(cells.map(cell => [`${cell.os}/${cell.editor}`, passingSummary(cell)]));
-  const proof = verifyEvidenceMatrix(candidate, ({ os, editor }) => [summaries.get(`${os}/${editor}`)]);
+  const proof = verifyEvidenceMatrix(candidate, ({ os, editor, platform, arch }) => ({
+    summaries: [summaries.get(`${os}/${editor}`)],
+    archiveSha256: editorArchive(editor, platform, arch).sha256,
+  }));
   assert.deepEqual(proof.rows, cells.map(cell => ({ ...cell, passed: true, corpus, workspace })));
+});
+
+test("an in-memory reader that supplies only passing summaries cannot verify a matrix", () => {
+  assert.throws(() => verifyEvidenceMatrix(candidate, cell => [passingSummary(cell)]),
+    /Editor archive SHA-256 mismatch/);
 });
 
 test("matching omissions of both candidate identities cannot verify an in-memory matrix", () => {
   const incompleteManifest = { version: "1.2.3" };
-  assert.throws(() => verifyEvidenceMatrix(incompleteManifest, cell => [passingSummary(cell, incompleteManifest)]),
-    /Candidate source commit is required/);
+  assert.throws(() => verifyEvidenceMatrix(incompleteManifest, cell => ({
+    summaries: [passingSummary(cell, incompleteManifest)],
+    archiveSha256: editorArchive(cell.editor, cell.platform, cell.arch).sha256,
+  })), /Candidate source commit is required/);
 });
 
 type Summary = ReturnType<typeof passingSummary>;

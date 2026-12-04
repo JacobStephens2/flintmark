@@ -1,8 +1,6 @@
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { formatMatrixSummary, verifyMatrix } from "./acceptanceEvidence.mjs";
-import { editorArchive } from "./editor-archives.mjs";
 
 const evidenceRoot = "acceptance-evidence";
 const readJson = file => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -18,11 +16,10 @@ function summaryFiles(root) {
   return files;
 }
 
-const proof = verifyMatrix(candidate, ({ os, editor, platform, arch }) => {
+const proof = verifyMatrix(candidate, ({ os, editor }) => {
   const artifact = path.join(evidenceRoot, `acceptance-${os}-${editor}`);
-  const editorEvidence = readJson(path.join(artifact, "acceptance", "editor.json"));
-  assert.equal(editorEvidence.sha256, editorArchive(editor, platform, arch).sha256, "Editor archive SHA-256 mismatch");
-  return summaryFiles(artifact).map(readJson);
+  const { sha256 } = readJson(path.join(artifact, "acceptance", "editor.json"));
+  return { summaries: summaryFiles(artifact).map(readJson), archiveSha256: sha256 };
 });
 const proofJson = JSON.stringify(proof, null, 2);
 fs.writeFileSync(path.join(evidenceRoot, "verification.json"), proofJson + "\n");
