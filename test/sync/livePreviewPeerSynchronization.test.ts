@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EditorState, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { ChangeSet, EditorState, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { receiveUpdates } from "@codemirror/collab";
 import { CollaborationAuthority, decodeUpdates, encodeUpdates } from "../../src/shared/collaboration";
 import type { WebviewMsg } from "../../src/shared/protocol";
@@ -29,9 +29,13 @@ function createPeer() {
   }
 
   function dispatch(...transactions: Transaction[]): void {
+    const changes = transactions.reduce(
+      (batch, transaction) => batch.compose(transaction.changes),
+      ChangeSet.empty(currentState().doc.length),
+    );
     state = transactions[transactions.length - 1]?.state ?? currentState();
     peer.observeEditorUpdate({
-      docChanged: transactions.some((transaction) => transaction.docChanged),
+      docChanged: !changes.empty,
       transactions,
     });
   }
@@ -226,6 +230,15 @@ test("a mixed editor update posts the final batch for each eligible transaction"
     updates: [{ clientID, changes: [2, [0, "x"], 1] }],
   };
   assert.deepEqual(posts, [batch, batch]);
+});
+
+test("an editor update whose changes cancel posts no edits", () => {
+  const { mount, currentState, dispatch, posts } = createPeer();
+  mount("ab", 41, 7);
+  const insert = currentState().update({ changes: { from: 1, insert: "x" } });
+  const remove = insert.state.update({ changes: { from: 1, to: 2 } });
+  dispatch(insert, remove);
+  assert.deepEqual(posts, []);
 });
 
 test("eager overlapping batches survive panel closure without duplicated edits", () => {
