@@ -1,9 +1,3 @@
-import {
-  getSyncedVersion,
-  receiveUpdates,
-  sendableUpdates,
-} from "@codemirror/collab";
-import { decodeUpdates, encodeUpdates } from "../shared/collaboration";
 // Entry point for the webview bundle.
 // Follows docs/03-solution-design.md: receives init from host, creates CM6,
 // sends minimal-range edits, applies host-originated deltas without echo.
@@ -11,22 +5,20 @@ import { decodeUpdates, encodeUpdates } from "../shared/collaboration";
 import "katex/dist/katex.min.css";
 import "./theme/obsidian-variables.css";
 import "./theme/obsidian-base.css";
-import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { openSearchPanel } from "@codemirror/search";
 import type {
   DocVersion,
   HostMsg,
-  DocChange,
   ThemePayload,
   Settings,
   VaultData,
 } from "../shared/protocol";
 import { settingsToCssVars } from "../shared/settings";
+import { createLivePreviewPeerSynchronization } from "./livePreviewPeerSynchronization";
 import { createMessenger } from "./messaging/client";
 import {
   createEditor,
-  hostOrigin,
   currentSelectionRange,
   type EditorHandle,
 } from "./view/createEditor";
@@ -41,35 +33,10 @@ import { applyAttachmentSaved } from "./view/attachmentPaste";
 const messenger = createMessenger();
 let editorHandle: EditorHandle | null = null;
 let view: EditorView | null = null;
-let currentVersion: DocVersion = 0;
-const pendingHistory: ("requestUndo" | "requestRedo")[] = [];
-function flushUpdates(): void {
-  if (!view) return;
-  const updates = sendableUpdates(view.state);
-  if (!updates.length) {
-    for (const type of pendingHistory.splice(0)) messenger.post({ type });
-    return;
-  }
-  const syncVersion = getSyncedVersion(view.state);
-  // Send every local edit promptly, even while earlier edits await an ACK.
-  // The authority deduplicates overlapping batches. Keeping edits only in a
-  // client-side buffer would lose them if the user closed this panel quickly.
-  messenger.post({
-    type: "edit",
-    version: currentVersion,
-    syncVersion,
-    updates: encodeUpdates(updates),
-  });
-}
-function requestAction(
-  type: "requestSave" | "requestUndo" | "requestRedo",
-): void {
-  // History actions need their originating edits acknowledged before the
-  // native undo stack is consulted. Saving instead uses the host flush barrier.
-  if (type !== "requestSave") pendingHistory.push(type);
-  flushUpdates();
-  if (type === "requestSave") messenger.post({ type });
-}
+const peer = createLivePreviewPeerSynchronization({
+  getEditor: () => view,
+  post: messenger.post,
+});
 let vaultData: VaultData = { notes: [], tags: [] };
 type ThemeMode = "dark" | "light";
 let currentThemeMode: ThemeMode | null = null;
@@ -122,32 +89,19 @@ function ensureThemeObserver(): void {
 messenger.onMessage((msg: HostMsg) => {
   switch (msg.type) {
     case "flush":
-      // The ordered channel places this receipt behind every optimistic edit.
-      flushUpdates();
-      messenger.post({ type: "flushed", requestId: msg.requestId });
+    case "syncUpdates":
+    case "applyEdit":
+      peer.receive(msg);
       break;
-    case "syncUpdates": {
-      if (!view) break;
-      const updates = decodeUpdates(msg.updates);
-      const tr = receiveUpdates(view.state, updates);
-      view.dispatch(tr);
-      currentVersion = msg.version;
-      if (!sendableUpdates(view.state).length) {
-        for (const type of pendingHistory.splice(0)) messenger.post({ type });
-      }
-      break;
-    }
     case "syncError":
       console.error("[ofm] " + msg.message);
       break;
     case "init":
       handleInit(msg);
       break;
-    case "applyEdit":
-      handleApplyEdit(msg.version, msg.changes);
-      break;
     case "replaceAll":
-      handleReplaceAll(msg.version, msg.text);
+      peer.receive(msg);
+      editorHandle?.remeasureTables("replace-all", true);
       break;
     case "settingsChanged":
       applySettings(msg.settings);
@@ -189,8 +143,6 @@ messenger.onMessage((msg: HostMsg) => {
 // ---------------------------------------------------------------------------
 
 function handleInit(msg: Extract<HostMsg, { type: "init" }>): void {
-  currentVersion = msg.version;
-  pendingHistory.length = 0;
   if (msg.vault) vaultData = msg.vault;
 
   if (view) {
@@ -198,6 +150,7 @@ function handleInit(msg: Extract<HostMsg, { type: "init" }>): void {
   }
   editorHandle = null;
   view = null;
+  const collaboration = peer.beginSession(msg);
 
   const parent = document.getElementById("editor");
   if (!parent) {
@@ -226,12 +179,6 @@ function handleInit(msg: Extract<HostMsg, { type: "init" }>): void {
     parent,
     msg.text,
     {
-      onUserEdit: () => {
-        flushUpdates();
-      },
-      onRequestSave: () => requestAction("requestSave"),
-      onRequestUndo: () => requestAction("requestUndo"),
-      onRequestRedo: () => requestAction("requestRedo"),
       onToggleTask: (range) => {
         if (!view) return;
         const marker = view.state.sliceDoc(range.from, range.to);
@@ -270,7 +217,7 @@ function handleInit(msg: Extract<HostMsg, { type: "init" }>): void {
         messenger.post({ type: "warn", message });
       },
     },
-    { dark: initialMode === "dark", syncVersion: msg.syncVersion },
+    { dark: initialMode === "dark", collaboration, peer },
   );
   view = editorHandle.view;
   view.dom.addEventListener("keydown", handleSearchSelectAll);
@@ -366,43 +313,8 @@ window.addEventListener("keydown", (event: KeyboardEvent) => {
   if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
   event.preventDefault();
   event.stopPropagation();
-  requestAction("requestSave");
+  peer.requestSave();
 });
-
-// ---------------------------------------------------------------------------
-// applyEdit: reconcile external deltas into CM6 without re-sending
-// ---------------------------------------------------------------------------
-
-function handleApplyEdit(version: DocVersion, changes: DocChange[]): void {
-  if (!view) return;
-
-  currentVersion = version;
-
-  view.dispatch({
-    changes: changes.map((ch) => ({
-      from: ch.from,
-      to: ch.to,
-      insert: ch.insert,
-    })),
-    annotations: [hostOrigin.of(true), Transaction.remote.of(true)],
-  });
-}
-
-// ---------------------------------------------------------------------------
-// replaceAll: full document reload (external change / conflict resolution)
-// ---------------------------------------------------------------------------
-
-function handleReplaceAll(version: DocVersion, text: string): void {
-  if (!view) return;
-
-  currentVersion = version;
-
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    annotations: [hostOrigin.of(true), Transaction.remote.of(true)],
-  });
-  editorHandle?.remeasureTables("replace-all", true);
-}
 
 // ---------------------------------------------------------------------------
 // conflict: placeholder for future conflict resolution UI
