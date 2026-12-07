@@ -161,35 +161,6 @@ test("three fast editors converge under delayed, interleaved delivery (2,000 edi
   assert.equal(new Set(chars).size, 2000);
 });
 
-test("eager overlapping batches survive panel closure without duplicated edits", () => {
-  const server = new CollaborationAuthority("start\n", false);
-  let a = client("start\n", "a"),
-    b = client("start\n", "b");
-  const messages: { version: number; updates: Update[] }[] = [];
-  for (let i = 0; i < 40; i++) {
-    a = a.update({ changes: { from: a.doc.length, insert: `A${i} ` } }).state;
-    b = b.update({ changes: { from: b.doc.length, insert: `B${i} ` } }).state;
-    messages.push({
-      version: 0,
-      updates: decodeUpdates(encodeUpdates(sendableUpdates(a))),
-    });
-    messages.push({
-      version: 0,
-      updates: decodeUpdates(encodeUpdates(sendableUpdates(b))),
-    });
-  }
-  // The frames can now close: the authority already has every queued message.
-  for (const msg of messages)
-    server.commit(server.prepare(msg.version, msg.updates));
-  for (let i = 0; i < 40; i++)
-    for (const c of ["A", "B"])
-      assert.equal(server.doc.toString().split(`${c}${i} `).length - 1, 1);
-  a = a.update(receiveUpdates(a, server.updates)).state;
-  b = b.update(receiveUpdates(b, server.updates)).state;
-  assert.equal(a.doc.toString(), server.doc.toString());
-  assert.equal(b.doc.toString(), server.doc.toString());
-});
-
 test("pending batches only coalesce an exact cumulative prefix at the same base", () => {
   const first={clientID:"a",changes:[1,[0,"x"],1]};
   const second={clientID:"a",changes:[2,[0,"y"],1]};

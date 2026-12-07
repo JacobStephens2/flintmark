@@ -29,6 +29,16 @@ recovery, and supplies conflict state to the Save barrier.
 The [Live Preview edit module](src/extension/livePreviewEditCoordinator.ts) owns
 this protocol behind a host-independent interface.
 
+## Live Preview peer synchronization
+
+The per-frame process that posts optimistic edits, receives authoritative
+updates, defers native undo and redo until the host acknowledges local edits,
+and sends Save barrier receipts after posting pending edits.
+
+The [Live Preview peer synchronization module](src/webview/livePreviewPeerSynchronization.ts)
+owns this process and participates in [Live Preview synchronization](#live-preview-synchronization)
+and the [Save barrier](#save-barrier).
+
 ## Live Preview synchronization
 
 The host-side process that tracks registered and ready preview peers and orders

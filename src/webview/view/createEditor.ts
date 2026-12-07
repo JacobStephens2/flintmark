@@ -1,11 +1,9 @@
-import { collab } from "@codemirror/collab";
-import { EditorView, keymap, ViewUpdate } from "@codemirror/view";
+import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import {
   EditorSelection,
   EditorState,
-  Annotation,
-  Transaction,
   Compartment,
+  type Extension,
 } from "@codemirror/state";
 import { defaultKeymap } from "@codemirror/commands";
 import type { VaultData } from "../../shared/protocol";
@@ -16,7 +14,7 @@ import {
   deleteMarkupBackward,
 } from "@codemirror/lang-markdown";
 import { ofmMarkdown, ofmHighlightStyle } from "../kernel/obsidianSyntax";
-import type { DocChange } from "../../shared/protocol";
+import type { createLivePreviewPeerSynchronization } from "../livePreviewPeerSynchronization";
 import {
   markdownDecorationsPlugin,
   blockWidgetsField,
@@ -52,25 +50,10 @@ import {
 } from "./attachmentPaste";
 
 // ---------------------------------------------------------------------------
-// Annotation: marks dispatches originated by the host so we don't re-send
-// them as user edits (belt-and-suspenders with host-side echo suppression).
-// ---------------------------------------------------------------------------
-
-export const hostOrigin = Annotation.define<boolean>();
-
-// ---------------------------------------------------------------------------
 // Callbacks the editor needs from the webview shell
 // ---------------------------------------------------------------------------
 
 export interface EditorCallbacks {
-  /** Called for user-originated document changes (NOT host-originated). */
-  onUserEdit: (changes: DocChange[]) => void;
-  /** Called when the user presses Mod-s (save) — flush edits before saving. */
-  onRequestSave: () => void;
-  /** Called when the user presses Mod-z (undo) — relay to host. */
-  onRequestUndo: () => void;
-  /** Called when the user presses Mod-Shift-z or Mod-y (redo) — relay to host. */
-  onRequestRedo: () => void;
   /** Called when a task checkbox is clicked — relay to host to toggle [ ]/[x]. */
   onToggleTask: (range: { from: number; to: number }) => void;
   /** Called when an internal (wiki) link is clicked — relay to host to open it. */
@@ -118,13 +101,20 @@ export function createEditor(
   parent: HTMLElement,
   initialText: string,
   callbacks: EditorCallbacks,
-  options: { dark: boolean; syncVersion?: number },
+  options: {
+    dark: boolean;
+    collaboration: Extension;
+    peer: Pick<
+      ReturnType<typeof createLivePreviewPeerSynchronization>,
+      "observeEditorUpdate" | "requestSave" | "requestHistory"
+    >;
+  },
 ): EditorHandle {
   const undoRedoKeymap = keymap.of([
     {
       key: "Mod-z",
       run: () => {
-        callbacks.onRequestUndo();
+        options.peer.requestHistory("requestUndo");
         return true;
       },
       preventDefault: true,
@@ -133,7 +123,7 @@ export function createEditor(
     {
       key: "Mod-Shift-z",
       run: () => {
-        callbacks.onRequestRedo();
+        options.peer.requestHistory("requestRedo");
         return true;
       },
       preventDefault: true,
@@ -142,7 +132,7 @@ export function createEditor(
     {
       key: "Mod-y",
       run: () => {
-        callbacks.onRequestRedo();
+        options.peer.requestHistory("requestRedo");
         return true;
       },
       preventDefault: true,
@@ -159,16 +149,16 @@ export function createEditor(
       doc: initialText,
       selection: EditorSelection.cursor(initialSelectionAnchor(initialText)),
       extensions: [
-        collab({ startVersion: options.syncVersion ?? 0 }),
+        options.collaboration,
         keymap.of([
           {
             key: "Mod-s",
             run: () => {
-              callbacks.onRequestSave();
+              options.peer.requestSave();
               return true;
             },
             preventDefault: true,
-      stopPropagation: true,
+            stopPropagation: true,
           },
         ]),
         // Markdown-aware Enter/Backspace: continue list/quote markers on Enter,
@@ -287,20 +277,12 @@ export function createEditor(
           },
         }),
 
-        // Listen for user edits: only forward transactions that
-        // (a) change the document, and
-        // (b) were NOT originated by the host (hostOrigin annotation).
         EditorView.updateListener.of((update: ViewUpdate) => {
           // Keep the floating AI button glued to the selection.
           if (update.selectionSet || update.docChanged || update.geometryChanged) {
             aiButton?.reposition();
           }
-          if (!update.docChanged) return;
-          for (const tr of update.transactions) {
-            if (tr.annotation(hostOrigin) || tr.annotation(Transaction.remote))
-              continue;
-            callbacks.onUserEdit(extractChanges(tr));
-          }
+          options.peer.observeEditorUpdate(update);
         }),
       ],
     }),
@@ -342,20 +324,4 @@ export function createEditor(
     remeasureTables: (reason: string, clear = false) =>
       remeasureTables(view, reason, clear),
   };
-}
-
-// ---------------------------------------------------------------------------
-// Extract minimal-range DocChange[] from a CM6 Transaction.
-// ---------------------------------------------------------------------------
-
-export function extractChanges(tr: Transaction): DocChange[] {
-  const changes: DocChange[] = [];
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    changes.push({
-      from: fromA,
-      to: toA,
-      insert: inserted.toString(),
-    });
-  });
-  return changes;
 }
