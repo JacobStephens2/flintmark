@@ -60,10 +60,12 @@ owns naming and creation policy behind a host-independent interface.
 ## Release acceptance evidence
 
 The stage records and validated measurements that establish whether one candidate
-VSIX passed the required editor runs and the complete OS/editor matrix.
+VSIX passed the required editor runs and the complete OS/editor matrix, and verify
+that the VSIX selected for publication matches that candidate and matrix proof.
 
 The [Release acceptance evidence module](scripts/ci/acceptanceEvidence.mjs)
-defines the stage plan, validates run evidence, and produces the matrix proof.
+defines the stage plan, validates run evidence, produces the matrix proof, and
+verifies the candidate for publication.
 
 ## Save barrier
 

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { verifyMatrix as verifyEvidenceMatrix } from "../../scripts/ci/acceptanceEvidence.mjs";
 import { editorArchive } from "../../scripts/ci/editor-archives.mjs";
 
 const verifier = resolve("scripts/ci/verify-matrix.mjs");
+const publicationVerifier = resolve("scripts/ci/verify-release-candidate.mjs");
 const candidate = { sourceCommit: "a".repeat(40), version: "1.2.3", vsixSha256: "b".repeat(64) };
 type Manifest = Partial<typeof candidate>;
 const systems = [
@@ -49,6 +51,7 @@ function writeJson(file: string, data: unknown) {
 }
 
 type MatrixFixture = {
+  root: string;
   summaryFile: (cell: typeof cells[number]) => string;
   editorFile: (cell: typeof cells[number]) => string;
   proofFile: string;
@@ -73,6 +76,7 @@ function withMatrix(test: (fixture: MatrixFixture) => void, manifest: Manifest =
     }
     const jobSummary = join(root, "job-summary.md");
     test({
+      root,
       summaryFile,
       editorFile,
       proofFile: join(evidence, "verification.json"),
@@ -90,6 +94,44 @@ function verifyMatrix(cwd: string, jobSummary: string) {
     encoding: "utf8",
     env: { ...process.env, GITHUB_STEP_SUMMARY: jobSummary },
   });
+}
+
+const releaseVsix = "flintmark-1.2.3.vsix";
+const releaseProofFile = "acceptance-proof/verification.json";
+const releaseBytes = Buffer.from("synthetic release candidate");
+const releaseManifest = {
+  ...candidate,
+  vsix: releaseVsix,
+  vsixSha256: createHash("sha256").update(releaseBytes).digest("hex"),
+};
+const releaseChecksum = `${releaseManifest.vsixSha256}  ${releaseVsix}\n`;
+
+function withReleaseCandidate(test: (root: string) => void) {
+  withMatrix(({ root, proofFile, verify }) => {
+    const result = verify();
+    assert.equal(result.status, 0, result.stderr);
+    const downloadedProof = join(root, releaseProofFile);
+    mkdirSync(dirname(downloadedProof));
+    copyFileSync(proofFile, downloadedProof);
+    writeJson(join(root, "manifest.json"), releaseManifest);
+    writeFileSync(join(root, "SHA256SUMS.txt"), releaseChecksum);
+    writeFileSync(join(root, releaseVsix), releaseBytes);
+    test(root);
+  }, releaseManifest);
+}
+
+function verifyPublication(cwd: string, args = [candidate.version, candidate.sourceCommit]) {
+  return spawnSync(process.execPath, [publicationVerifier, ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+}
+
+function assertPublicationRejected(root: string, reason: RegExp, args?: string[]) {
+  const result = verifyPublication(root, args);
+  assert.equal(result.status, 1, "expected the publication command to reject the candidate");
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, reason);
 }
 
 let failed = 0;
@@ -118,6 +160,117 @@ test("a complete matrix with matching editor pins writes the ordered proof and j
       "Each ran 14 corpus files and 42 edit/save checks, plus 20,000 notes and 4,200 images with continuous file creation/deletion.\n");
   });
 });
+
+test("the publication command prints only the accepted VSIX basename", () => {
+  withReleaseCandidate(root => {
+    writeFileSync(join(root, "flintmark-1.2.2.vsix"), "unrelated candidate");
+    const result = verifyPublication(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${releaseVsix}\n`);
+  });
+});
+
+const wrongCommit = "c".repeat(40);
+const wrongDigest = "d".repeat(64);
+const rejectedIdentityFields: Array<[string, string, string, RegExp]> = [
+  ["manifest.json", "sourceCommit", wrongCommit, /Manifest source commit mismatch/],
+  ["manifest.json", "version", "1.2.2", /Manifest release version mismatch/],
+  ["manifest.json", "vsix", "flintmark-1.2.2.vsix", /Manifest VSIX basename mismatch/],
+  ["manifest.json", "vsixSha256", wrongDigest, /Manifest VSIX digest mismatch/],
+  [releaseProofFile, "sourceCommit", wrongCommit, /Proof source commit mismatch/],
+  [releaseProofFile, "version", "1.2.2", /Proof release version mismatch/],
+  [releaseProofFile, "vsixSha256", wrongDigest, /Proof VSIX digest mismatch/],
+];
+
+for (const [name, field, wrongValue, reason] of rejectedIdentityFields) {
+  for (const [failure, value] of [["missing", undefined], ["mismatched", wrongValue]] as const) {
+    test(`publication rejects a ${failure} ${field} in ${name}`, () => {
+      withReleaseCandidate(root => {
+        const file = join(root, name);
+        const contents = JSON.parse(readFileSync(file, "utf8"));
+        writeJson(file, { ...contents, [field]: value });
+        assertPublicationRejected(root, reason);
+      });
+    });
+  }
+}
+
+test("publication rejects a matching manifest and proof from a different checkout", () => {
+  withReleaseCandidate(root => {
+    assertPublicationRejected(root, /Manifest source commit mismatch/, [candidate.version, wrongCommit]);
+  });
+});
+
+test("publication rejects a missing checkout commit argument", () => {
+  withReleaseCandidate(root => {
+    assertPublicationRejected(root, /Usage:/, [candidate.version]);
+  });
+});
+
+test("publication rejects a version that cannot identify a release basename", () => {
+  withReleaseCandidate(root => {
+    assertPublicationRejected(root, /Expected a release version/, ["../1.2.3", candidate.sourceCommit]);
+  });
+});
+
+type ReleaseProof = Manifest & { passed?: boolean; rows: Array<typeof cells[number] & { passed?: boolean }> };
+const rejectedProofs: Array<[string, (proof: ReleaseProof) => void, RegExp]> = [
+  ["a failed proof", proof => { proof.passed = false; }, /Matrix proof must have passed/],
+  ["a missing proof verdict", proof => { delete proof.passed; }, /Matrix proof must have passed/],
+  ["a failed row", proof => { proof.rows[0].passed = false; }, /Matrix row must have passed/],
+  ["a missing row verdict", proof => { delete proof.rows[0].passed; }, /Matrix row must have passed/],
+  ["a missing row", proof => { proof.rows.pop(); }, /Matrix proof row count/],
+  ["an extra row", proof => { proof.rows.push(proof.rows[0]); }, /Matrix proof row count/],
+  ["a duplicate row replacing another", proof => { proof.rows[0] = proof.rows[1]; }, /Matrix cell mismatch/],
+  ["reordered rows", proof => { proof.rows.reverse(); }, /Matrix cell mismatch/],
+  ["the wrong OS", proof => { proof.rows[0].os = "macos-15"; }, /Matrix cell mismatch/],
+  ["the wrong platform", proof => { proof.rows[0].platform = "darwin"; }, /Matrix cell mismatch/],
+  ["the wrong architecture", proof => { proof.rows[0].arch = "arm64"; }, /Matrix cell mismatch/],
+  ["the wrong editor", proof => { proof.rows[0].editor = "unknown"; }, /Matrix cell mismatch/],
+];
+
+for (const [name, mutate, reason] of rejectedProofs) {
+  test(`publication rejects a matrix with ${name}`, () => {
+    withReleaseCandidate(root => {
+      const file = join(root, releaseProofFile);
+      const proof: ReleaseProof = JSON.parse(readFileSync(file, "utf8"));
+      mutate(proof);
+      writeJson(file, proof);
+      assertPublicationRejected(root, reason);
+    });
+  });
+}
+
+for (const file of ["manifest.json", releaseProofFile, releaseVsix, "SHA256SUMS.txt"]) {
+  test(`publication rejects a missing ${file}`, () => {
+    withReleaseCandidate(root => {
+      rmSync(join(root, file));
+      assertPublicationRejected(root, /ENOENT/);
+    });
+  });
+}
+
+test("publication rejects a VSIX whose measured digest changed", () => {
+  withReleaseCandidate(root => {
+    writeFileSync(join(root, releaseVsix), "different candidate bytes");
+    assertPublicationRejected(root, /Manifest VSIX digest mismatch/);
+  });
+});
+
+const rejectedChecksums = [
+  ["a different basename", `${releaseManifest.vsixSha256}  flintmark-1.2.2.vsix\n`],
+  ["a different digest", `${wrongDigest}  ${releaseVsix}\n`],
+  ["an extra entry", releaseChecksum.repeat(2)],
+];
+
+for (const [reason, checksum] of rejectedChecksums) {
+  test(`publication rejects a checksum asset with ${reason}`, () => {
+    withReleaseCandidate(root => {
+      writeFileSync(join(root, "SHA256SUMS.txt"), checksum);
+      assertPublicationRejected(root, /Checksum asset must contain the matching VSIX entry/);
+    });
+  });
+}
 
 test("a matrix can also be verified using an in-memory reader", () => {
   const summaries = new Map(cells.map(cell => [`${cell.os}/${cell.editor}`, passingSummary(cell)]));
