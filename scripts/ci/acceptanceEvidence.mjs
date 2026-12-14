@@ -242,6 +242,10 @@ export function releaseCandidateBasename(version) {
   return `flintmark-${version}.vsix`;
 }
 
+export function formatCandidateChecksum({ vsix, vsixSha256 }) {
+  return `${vsixSha256}  ${vsix}\n`;
+}
+
 export function verifyReleaseCandidate({ manifest, proof, sourceCommit, version, vsix, vsixSha256, checksums }) {
   checkCandidateIdentity({ sourceCommit, vsixSha256 });
   assert.equal(vsix, releaseCandidateBasename(version), "Selected VSIX basename mismatch");
@@ -260,7 +264,8 @@ export function verifyReleaseCandidate({ manifest, proof, sourceCommit, version,
     assert.deepEqual({ os, platform, arch, editor }, cell, `Matrix cell mismatch at row ${index + 1}`);
     assert.equal(passed, true, `Matrix row must have passed: ${os}/${editor}`);
   }
-  assert.equal(checksums, `${vsixSha256}  ${vsix}\n`, "Checksum asset must contain the matching VSIX entry");
+  assert.equal(checksums, formatCandidateChecksum({ vsix, vsixSha256 }),
+    "Checksum asset must contain the matching VSIX entry");
   return vsix;
 }
 
