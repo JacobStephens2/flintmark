@@ -103,13 +103,18 @@ jobs:
           name: acceptance-verification
           path: acceptance-proof/
       - name: Verify accepted artifact and tagged source
+        id: accepted
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          sha256sum -c SHA256SUMS.txt
-          node -e 'const fs=require("fs"),a=require("node:assert/strict"),cp=require("child_process");const m=JSON.parse(fs.readFileSync("manifest.json")),v=JSON.parse(fs.readFileSync("acceptance-proof/verification.json"));a.equal(v.passed,true);a.equal(v.rows.length,12);a.equal(v.sourceCommit,m.sourceCommit);a.equal(m.sourceCommit,cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim());a.equal(v.vsixSha256,m.vsixSha256);'
+          CHECKOUT_SHA="$(git rev-parse HEAD)"
+          VSIX="$(node scripts/ci/verify-release-candidate.mjs "$VERSION" "$CHECKOUT_SHA")"
+          echo "vsix=$VSIX" >> "$GITHUB_OUTPUT"
 
       - name: Assert VSIX is well-formed
+        env:
+          VSIX: ${{ steps.accepted.outputs.vsix }}
         run: |
-          VSIX="$(ls flintmark-*.vsix)"
           echo "Packaged: ${VSIX} ($(du -h "$VSIX" | cut -f1))"
           # Positive: the compiled runtime MUST be present (else math/diagrams break).
           for f in out/extension.js out/webview.js out/webview.css out/mermaid.js; do
@@ -139,10 +144,11 @@ jobs:
           echo "---- release notes ----"; cat RELEASE_NOTES.md
 
       - name: Create / update GitHub Release
+        env:
+          VSIX: ${{ steps.accepted.outputs.vsix }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           TITLE="Flintmark ${{ steps.ver.outputs.version }}"
-          VSIX="flintmark-${{ steps.ver.outputs.version }}.vsix"
           CHECKSUMS="SHA256SUMS.txt"
           git fetch --force --tags origin "$TAG"
           TARGET="$(git rev-list -n 1 "$TAG")"
@@ -201,7 +207,8 @@ jobs:
         if: steps.marketplace.outputs.available == 'true'
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          VSIX: ${{ steps.accepted.outputs.vsix }}
         run: >-
           npx @vscode/vsce publish
           --skip-duplicate
-          --packagePath "$(ls flintmark-*.vsix)"
+          --packagePath "$VSIX"

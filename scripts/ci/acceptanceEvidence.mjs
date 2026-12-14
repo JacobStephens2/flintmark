@@ -215,26 +215,53 @@ const hostedSystems = [
   { os: "macos-15", platform: "darwin", arch: "arm64" },
 ];
 
+const hostedCells = hostedSystems.flatMap(system => acceptanceEditors.map(editor => ({ ...system, editor })));
+
 export function verifyMatrix(candidate, readRunEvidence) {
   checkCandidateIdentity(candidate);
   const { sourceCommit, version, vsixSha256 } = candidate;
-  const rows = [];
-  for (const system of hostedSystems) {
-    for (const editor of acceptanceEditors) {
-      const cell = { ...system, editor };
-      try {
-        const { summaries, archiveSha256 } = readRunEvidence(cell);
-        assert.equal(archiveSha256, editorArchive(editor, cell.platform, cell.arch).sha256, "Editor archive SHA-256 mismatch");
-        assert.equal(summaries.length, 1, "Expected exactly one summary");
-        const [report] = summaries;
-        checkCompletedRun(report, { ...cell, sourceCommit, vsixSha256 });
-        rows.push({ ...cell, passed: true, corpus: report.corpus, workspace: report.workspace });
-      } catch (error) {
-        throw new Error(`${cell.os}/${editor}: ${error.message}`, { cause: error });
-      }
+  const rows = hostedCells.map(cell => {
+    const { os, editor, platform, arch } = cell;
+    try {
+      const { summaries, archiveSha256 } = readRunEvidence({ ...cell });
+      assert.equal(archiveSha256, editorArchive(editor, platform, arch).sha256, "Editor archive SHA-256 mismatch");
+      assert.equal(summaries.length, 1, "Expected exactly one summary");
+      const [report] = summaries;
+      checkCompletedRun(report, { ...cell, sourceCommit, vsixSha256 });
+      return { ...cell, passed: true, corpus: report.corpus, workspace: report.workspace };
+    } catch (error) {
+      throw new Error(`${os}/${editor}: ${error.message}`, { cause: error });
     }
-  }
+  });
   return { sourceCommit, version, vsixSha256, rows, passed: true };
+}
+
+export function releaseCandidateBasename(version) {
+  const releaseVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  assert(typeof version === "string" && releaseVersion.test(version), "Expected a release version");
+  return `flintmark-${version}.vsix`;
+}
+
+export function verifyReleaseCandidate({ manifest, proof, sourceCommit, version, vsix, vsixSha256, checksums }) {
+  checkCandidateIdentity({ sourceCommit, vsixSha256 });
+  assert.equal(vsix, releaseCandidateBasename(version), "Selected VSIX basename mismatch");
+  assert.equal(manifest?.sourceCommit, sourceCommit, "Manifest source commit mismatch");
+  assert.equal(manifest?.version, version, "Manifest release version mismatch");
+  assert.equal(manifest?.vsix, vsix, "Manifest VSIX basename mismatch");
+  assert.equal(manifest?.vsixSha256, vsixSha256, "Manifest VSIX digest mismatch");
+  assert.equal(proof?.sourceCommit, sourceCommit, "Proof source commit mismatch");
+  assert.equal(proof?.version, version, "Proof release version mismatch");
+  assert.equal(proof?.vsixSha256, vsixSha256, "Proof VSIX digest mismatch");
+  assert.equal(proof.passed, true, "Matrix proof must have passed");
+  assert(Array.isArray(proof.rows), "Matrix proof must contain an array of rows");
+  assert.equal(proof.rows.length, hostedCells.length, "Matrix proof row count mismatch");
+  for (const [index, cell] of hostedCells.entries()) {
+    const { os, platform, arch, editor, passed } = proof.rows[index] ?? {};
+    assert.deepEqual({ os, platform, arch, editor }, cell, `Matrix cell mismatch at row ${index + 1}`);
+    assert.equal(passed, true, `Matrix row must have passed: ${os}/${editor}`);
+  }
+  assert.equal(checksums, `${vsixSha256}  ${vsix}\n`, "Checksum asset must contain the matching VSIX entry");
+  return vsix;
 }
 
 export function formatMatrixSummary(proof) {
