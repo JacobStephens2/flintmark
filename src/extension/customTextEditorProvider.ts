@@ -1,4 +1,4 @@
-import { noteLinkTarget, noteLinkCandidates } from "./noteLinkTarget";
+import { noteLinkTarget, noteLinkCandidates, staysInWorkspace } from "./noteLinkTarget";
 import * as vscode from "vscode";
 import type { LivePreviewSynchronization } from "./livePreviewSynchronization";
 import { createLivePreviewSynchronization } from "./livePreviewSynchronizationHost";
@@ -476,6 +476,11 @@ export class OfmCustomTextEditorProvider
       : vscode.Uri.joinPath(document.uri, "..");
     for (const candidate of noteLinkCandidates(note.replace(/^\/+/, ""))) {
       const uri = vscode.Uri.joinPath(base, candidate);
+      // Do not stat or open a joined candidate that leaves the workspace root.
+      // With no workspace folder, the note's own folder is the boundary.
+      // Missing-note creation below stays limited to a sibling basename.
+      const boundary = workspaceRoot ?? base;
+      if (!staysInWorkspace(boundary, uri)) continue;
       try {
         const stat = await vscode.workspace.fs.stat(uri);
         if ((stat.type & vscode.FileType.File) === 0) continue;

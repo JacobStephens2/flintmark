@@ -5,6 +5,8 @@ the editor stabilizes for the Marketplace.
 
 ## Unreleased
 
+- **Workspace note links.** Opening a local link no longer reads or opens a joined path that leaves the workspace. A missing note is still created only as a sibling of the current note.
+
 ## 0.33.3
 
 - **Reliable Live Preview saves.** Saving now flushes pending input from every preview pane before draining the host edit queue and writing the document. This prevents incomplete saves when edits are queued or still in transit, including saving while Find has focus.
