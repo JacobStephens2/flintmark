@@ -17,6 +17,7 @@ function vscodeAliasFor(file) {
     return { vscode: resolve("test/fixtures/aiLogVscode.ts") };
   }
   if (resolved === resolve("test/vault/exclusiveCreateHost.test.ts") ||
+      resolved === resolve("test/vault/openLinkWorkspace.test.ts") ||
       resolved === resolve("test/vault/noteFolderCreationHost.test.ts") ||
       resolved === resolve("test/sync/livePreviewSynchronizationHost.test.ts") ||
       resolved === resolve("test/vault/livePreviewImagePublicationHost.test.ts")) {
