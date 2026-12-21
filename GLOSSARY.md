@@ -87,6 +87,14 @@ The [Vault index publication module](src/extension/vault/vaultPublication.ts)
 owns publication ordering and the queries it protects behind a host-independent
 interface.
 
+## Vault root note snapshot
+
+An immutable per-workspace-root view of readable notes. It pairs decoded text
+with each note's original URI and uses the exact URI string for lookup.
+
+The [Vault root note snapshot module](src/extension/vault/vaultSnapshot.ts) owns
+empty snapshots, cooperative full builds, and copy-on-write updates.
+
 ## Workspace indexing
 
 The multi-root, multi-spec process that turns host searches, watcher
