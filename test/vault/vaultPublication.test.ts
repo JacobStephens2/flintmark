@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { VaultPublication } from "../../src/extension/vault/vaultPublication";
 import { VaultRootNoteSnapshot, type NoteSnapshot } from "../../src/extension/vault/vaultSnapshot";
 import { VaultIndexBuildCancelled } from "../../src/extension/vault/vaultIndex";
+import { noteBuildContext } from "../fixtures/workspaceIndexBuildContext";
 
 function uriToken(key: string) {
   return { toString: () => key };
@@ -10,22 +11,9 @@ function uriToken(key: string) {
 type Uri = ReturnType<typeof uriToken>;
 
 function snapshot(entries: readonly [string | Uri, string][]): Promise<NoteSnapshot<Uri>> {
-  const encoder = new TextEncoder();
-  const contents = new Map(entries.map(([key, text]) => [
-    typeof key === "string" ? uriToken(key) : key,
-    encoder.encode(text),
-  ]));
-  const files = [...contents.keys()].map((uri) => ({ uri, relativePath: String(uri) }));
-  return VaultRootNoteSnapshot.build(files, {
-    generation: 1,
-    isCurrent: () => true,
-    yieldNow: async () => {},
-    readFile: async (uri) => {
-      const bytes = contents.get(uri);
-      if (!bytes) throw new Error("unreadable");
-      return bytes;
-    },
-  });
+  const notes = entries.map(([key, text]) => ({ uri: typeof key === "string" ? uriToken(key) : key, text }));
+  const files = notes.map(({ uri }) => ({ uri, relativePath: String(uri) }));
+  return VaultRootNoteSnapshot.build(files, noteBuildContext(notes.map(({ uri, text }) => [uri, text])));
 }
 
 function harness() {

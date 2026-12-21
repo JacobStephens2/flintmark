@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { VaultRootNoteSnapshot } from "../../src/extension/vault/vaultSnapshot";
-import {
-  WorkspaceIndexBuildCancelled,
-  type WorkspaceIndexBuildContext,
-} from "../../src/extension/vault/workspaceIndexing";
+import { WorkspaceIndexBuildCancelled } from "../../src/extension/vault/workspaceIndexing";
+import { buildContext, noteBuildContext } from "../fixtures/workspaceIndexBuildContext";
 
 function file(relativePath: string) {
   return { relativePath, uri: { toString: () => `custom://vault/${relativePath}` } };
@@ -11,23 +9,13 @@ function file(relativePath: string) {
 
 type NoteFile = ReturnType<typeof file>;
 type Uri = NoteFile["uri"];
-type Context = WorkspaceIndexBuildContext<Uri>;
 const encode = new TextEncoder();
 
-function context(
-  readFile: Context["readFile"],
-  control: Partial<Pick<Context, "isCurrent" | "yieldNow">> = {}
-): Context {
-  return { generation: 1, isCurrent: () => true, yieldNow: async () => {}, readFile, ...control };
-}
-
 function build(entries: readonly [NoteFile, string][]): Promise<VaultRootNoteSnapshot<Uri>> {
-  const contents = new Map(entries.map(([note, text]) => [note.uri, encode.encode(text)]));
-  return VaultRootNoteSnapshot.build(entries.map(([note]) => note), context(async (uri) => {
-    const bytes = contents.get(uri);
-    if (!bytes) throw new Error("unreadable");
-    return bytes;
-  }));
+  return VaultRootNoteSnapshot.build(
+    entries.map(([note]) => note),
+    noteBuildContext(entries.map(([note, text]) => [note.uri, text]))
+  );
 }
 
 function gate() {
@@ -63,7 +51,7 @@ async function main(): Promise<void> {
     ]);
     const snapshot = await VaultRootNoteSnapshot.build(
       [first, caseVariant, literal, last, unreadableDuplicate, unreadable],
-      context(async (uri) => {
+      buildContext<Uri>(async (uri) => {
         const contents = bytes.get(uri);
         if (!contents) throw new Error("unreadable");
         return contents;
@@ -92,7 +80,7 @@ async function main(): Promise<void> {
     const secondYield = gate();
     const resume = gate();
     let yields = 0;
-    const build = VaultRootNoteSnapshot.build(files, context(async (uri) => {
+    const build = VaultRootNoteSnapshot.build(files, buildContext<Uri>(async (uri) => {
       const index = indexes.get(uri)!;
       started.push(index);
       active++;
@@ -131,9 +119,10 @@ async function main(): Promise<void> {
     for (const checkpoint of ["read", "yield", "rejected yield"]) {
       let current = true;
       let reads = 0;
+      let yields = 0;
       const held = gate();
       const release = gate();
-      const result = VaultRootNoteSnapshot.build(files, context(async () => {
+      const result = VaultRootNoteSnapshot.build(files, buildContext<Uri>(async () => {
         reads++;
         if (checkpoint === "read") {
           held.open();
@@ -143,7 +132,7 @@ async function main(): Promise<void> {
       }, {
         isCurrent: () => current,
         yieldNow: async () => {
-          assert.notEqual(checkpoint, "read", "a cancelled batch never yields");
+          yields++;
           held.open();
           await release.wait;
           if (checkpoint === "rejected yield") throw new Error("yield failed");
@@ -154,6 +143,7 @@ async function main(): Promise<void> {
       release.open();
       await assert.rejects(result, WorkspaceIndexBuildCancelled);
       assert.equal(reads, 32);
+      assert.equal(yields, checkpoint === "read" ? 0 : 1);
     }
   });
 
@@ -170,7 +160,7 @@ async function main(): Promise<void> {
       mode: "paths",
       deleted: [restored, gone],
       changed: [replacement, newNote, unreadable],
-    }, context(async (uri) => {
+    }, buildContext<Uri>(async (uri) => {
       reads.push(uri);
       if (uri === unreadable.uri) throw new Error("unreadable");
       return encode.encode(uri === replacement.uri ? "restored" : "new");
@@ -191,7 +181,7 @@ async function main(): Promise<void> {
     const editedA = file("A.md");
     const snapshot = await build([[a, "old A"], [b, "old B"]]);
     let reads = 0;
-    const patched = await snapshot.patch({ mode: "content", changed: [editedA] }, context(async (uri) => {
+    const patched = await snapshot.patch({ mode: "content", changed: [editedA] }, buildContext<Uri>(async (uri) => {
       reads++;
       assert.equal(uri, editedA.uri);
       return encode.encode("new A");
@@ -212,7 +202,7 @@ async function main(): Promise<void> {
     const snapshot = await build([[a, "old A"], [b, "old B"]]);
     for (const changed of [missing, b]) {
       const reads: string[] = [];
-      const result = await snapshot.patch({ mode: "content", changed: [a, changed] }, context(async (uri) => {
+      const result = await snapshot.patch({ mode: "content", changed: [a, changed] }, buildContext<Uri>(async (uri) => {
         reads.push(String(uri));
         if (uri === b.uri) throw new Error("unreadable");
         return encode.encode("new A");
@@ -227,7 +217,7 @@ async function main(): Promise<void> {
     const note = file("A.md");
     const snapshot = await build([[note, "old"]]);
     let current = true;
-    const result = snapshot.patch({ mode: "content", changed: [note] }, context(async () => {
+    const result = snapshot.patch({ mode: "content", changed: [note] }, buildContext<Uri>(async () => {
       current = false;
       throw new Error("unreadable");
     }, { isCurrent: () => current }));
@@ -239,7 +229,7 @@ async function main(): Promise<void> {
     const note = file("New.md");
     const empty = VaultRootNoteSnapshot.empty<Uri>();
     let current = true;
-    const result = empty.patch({ mode: "paths", deleted: [], changed: [note] }, context(async () => {
+    const result = empty.patch({ mode: "paths", deleted: [], changed: [note] }, buildContext<Uri>(async () => {
       current = false;
       return encode.encode("new");
     }, { isCurrent: () => current }));
@@ -251,7 +241,11 @@ async function main(): Promise<void> {
     const note = file("A.md");
     const snapshot = await build([[note, "old"]]);
     let current = true;
-    const noReads = context(async () => assert.fail("there are no notes to read"), { isCurrent: () => current });
+    let reads = 0;
+    const noReads = buildContext<Uri>(async () => {
+      reads++;
+      return new Uint8Array();
+    }, { isCurrent: () => current });
     const patch = { mode: "paths", deleted: [note], changed: [] } as const;
     const empty = VaultRootNoteSnapshot.empty<Uri>();
     assert.equal(empty.get(note.uri.toString()), undefined);
@@ -264,6 +258,7 @@ async function main(): Promise<void> {
     await assert.rejects(snapshot.patch(patch, noReads), WorkspaceIndexBuildCancelled);
     await assert.rejects(empty.patch({ mode: "content", changed: [] }, noReads), WorkspaceIndexBuildCancelled);
     assert.equal(snapshot.get(note.uri.toString())?.input.text, "old");
+    assert.equal(reads, 0);
   });
 
   if (failed > 0) throw new Error(`${failed} vault snapshot test(s) failed`);
