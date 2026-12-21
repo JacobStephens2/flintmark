@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Minimatch } from "minimatch";
+import { VaultRootNoteSnapshot } from "../../src/extension/vault/vaultSnapshot";
 import {
   DEFAULT_INDEX_EXCLUDES,
   DEFAULT_MAX_FILES,
@@ -867,6 +868,49 @@ async function main(): Promise<void> {
     assert.equal(mem.findFilesCalls.length, findsBeforePatchFallback);
     assert.deepEqual(handle.snapshot(root), ["extra.md", "keep.md"]);
     index.dispose();
+  });
+
+  await test("a completed content fallback cannot restore a root removed before Workspace indexing handles it", async () => {
+    const root = fileUri("/vault");
+    const note = fileUri("/vault/A.md");
+    const mem = new MemoryHost([root]);
+    mem.addFile(note, "original note");
+    const index = new WorkspaceIndex(mem.host());
+    const reasons: string[] = [];
+    try {
+      const handle = index.register({
+        kind: "note",
+        include: "**/*.md",
+        debounceMs: 5,
+        watchContent: true,
+        notReady: VaultRootNoteSnapshot.empty,
+        build: (_root, files, context) => VaultRootNoteSnapshot.build(files, context),
+        patchSnapshot: (_root, snapshot, patch, context) => {
+          const result = snapshot.patch(patch, context);
+          // Remove the root after the patch decides to fall back, before the
+          // driver resumes its await and acts on that result.
+          return result.then((updated) => {
+            assert.equal(updated, undefined);
+            mem.setRoots([]);
+            mem.workspaceSink!.rootsChanged([], [root]);
+            return updated;
+          });
+        },
+      });
+      handle.onDidRefresh((event) => reasons.push(event.reason));
+      await index.initialize();
+      mem.removeFile(note);
+      mem.watchedSpecs.get("note")!.sink.changed(note);
+      await mem.advanceBy(30_000);
+      await index.whenSettled();
+      assert.deepEqual(mem.readFileCalls, [note, note]);
+      assert.deepEqual(reasons, ["initial-scan"]);
+      assert.deepEqual(handle.snapshots(), []);
+      assert.equal(mem.findFilesCalls.length, 1);
+      assert.deepEqual(mem.errors, []);
+    } finally {
+      index.dispose();
+    }
   });
 
   await test("30s full-scan rate limiting (incl. content fallback), 5s ensureFresh + force, error recovery, notices, and whenSettled", async () => {

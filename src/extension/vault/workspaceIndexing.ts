@@ -939,6 +939,7 @@ export class WorkspaceIndex<TUri extends WorkspaceIndexUri> implements Workspace
             { mode: "content", changed: toIndexFiles(root, changedUris) },
             context
           );
+          if (!isCurrent()) throw new WorkspaceIndexBuildCancelled();
         }
         if (snapshot === undefined) completedMode = "full";
       } else {

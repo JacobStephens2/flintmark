@@ -6,19 +6,13 @@ import {
   type NoteInput,
   type VaultIndex,
 } from "./vaultIndex";
+import type { NoteSnapshot } from "./vaultSnapshot";
 import type { VaultData } from "../../shared/protocol";
 import { copyVaultData } from "../../shared/vaultData";
 
-/** Read-only view of an already published per-root note snapshot. URI values
- * remain opaque: only their exact string keys participate in graph queries. */
-export interface VaultPublicationSnapshot<TUri> {
-  readonly inputs: ReadonlyMap<string, NoteInput>;
-  readonly uris: ReadonlyMap<string, TUri>;
-}
-
 export interface VaultPublicationSource<TUri> {
-  snapshot(root: TUri): VaultPublicationSnapshot<TUri> | undefined;
-  snapshots(): Iterable<VaultPublicationSnapshot<TUri>>;
+  snapshot(root: TUri): NoteSnapshot<TUri> | undefined;
+  snapshots(): Iterable<NoteSnapshot<TUri>>;
   requestRefresh(root: TUri, reason: "content-patch-missing" | "content-patch-index-missing"): void;
 }
 
@@ -66,7 +60,7 @@ export class VaultPublication<TUri> {
     if (this.disposed) return;
     const snapshot = this.source.snapshot(root);
     const inputs = changedKeys.flatMap((key) => {
-      const input = snapshot?.inputs.get(key);
+      const input = snapshot?.get(key)?.input;
       return input ? [input] : [];
     });
     if (!snapshot || inputs.length !== changedKeys.length) {
@@ -116,8 +110,10 @@ export class VaultPublication<TUri> {
       const inputs: NoteInput[] = [];
       const uris = new Map<string, TUri>();
       for (const snapshot of this.source.snapshots()) {
-        inputs.push(...snapshot.inputs.values());
-        for (const [key, uri] of snapshot.uris) uris.set(key, uri);
+        for (const { input, uri } of snapshot) {
+          inputs.push(input);
+          uris.set(input.path, uri);
+        }
       }
       const index = await buildVaultIndexCooperatively(inputs, {
         now: this.options.now ?? monotonicNow,

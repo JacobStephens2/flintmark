@@ -1,27 +1,33 @@
 import assert from "node:assert/strict";
 import { VaultPublication } from "../../src/extension/vault/vaultPublication";
-import type { NoteSnapshot } from "../../src/extension/vault/vaultSnapshot";
+import { VaultRootNoteSnapshot, type NoteSnapshot } from "../../src/extension/vault/vaultSnapshot";
 import { VaultIndexBuildCancelled } from "../../src/extension/vault/vaultIndex";
+import { noteBuildContext } from "../fixtures/workspaceIndexBuildContext";
 
-function snapshot(entries: readonly [string, string][]): NoteSnapshot<string> {
-  return {
-    inputs: new Map(entries.map(([path, text]) => [path, { path, text }])),
-    uris: new Map(entries.map(([path]) => [path, path])),
-  };
+function uriToken(key: string) {
+  return { toString: () => key };
+}
+
+type Uri = ReturnType<typeof uriToken>;
+
+function snapshot(entries: readonly [string | Uri, string][]): Promise<NoteSnapshot<Uri>> {
+  const notes = entries.map(([key, text]) => ({ uri: typeof key === "string" ? uriToken(key) : key, text }));
+  const files = notes.map(({ uri }) => ({ uri, relativePath: String(uri) }));
+  return VaultRootNoteSnapshot.build(files, noteBuildContext(notes.map(({ uri, text }) => [uri, text])));
 }
 
 function harness() {
-  const roots = new Map<string, NoteSnapshot<string>>();
+  const roots = new Map<string, NoteSnapshot<Uri>>();
   const fallbacks: { root: string; reason: string }[] = [];
   const errors: unknown[] = [];
   const publications: { notes: string[]; tags: string[] }[] = [];
   let onChange = () => {};
   let ticks = 0;
   let nextYield: (() => Promise<void>) | undefined;
-  const publication = new VaultPublication({
-    snapshot: (root: string) => roots.get(root),
+  const publication = new VaultPublication<Uri>({
+    snapshot: (root) => roots.get(String(root)),
     snapshots: () => roots.values(),
-    requestRefresh: (root, reason) => { fallbacks.push({ root, reason }); },
+    requestRefresh: (root, reason) => { fallbacks.push({ root: String(root), reason }); },
   }, {
     onDidChange: () => {
       publications.push(publication.getVaultData());
@@ -67,15 +73,16 @@ async function main(): Promise<void> {
   console.log("  ✓ queries start empty before any refresh");
 
   const alpha = "custom://vault/Alpha%20Note.md";
+  const alphaUri = uriToken(alpha);
   const beta = "custom://vault/Beta.md";
-  h.roots.set("root", snapshot([
+  h.roots.set("root", await snapshot([
     [beta, "[[Alpha Note]] [[Missing]] #Zebra #apple"],
-    [alpha, "#apple"],
+    [alphaUri, "#apple"],
     ["custom://vault/nested/Alpha%20Note.md", ""],
   ]));
   h.observe(() => {
     assert.equal(p.resolveLink("Alpha Note"), alpha);
-    assert.equal(p.resolveLinkUri("Alpha Note"), alpha);
+    assert.equal(p.resolveLinkUri("Alpha Note"), alphaUri);
     assert.deepEqual(p.getBacklinks(alpha), [beta]);
     assert.deepEqual(p.getOutgoingLinks(beta), [alpha]);
     assert.deepEqual(p.getUnresolvedLinks(beta), ["Missing"]);
@@ -95,15 +102,18 @@ async function main(): Promise<void> {
 
   const content = harness();
   const cp = content.publication;
-  content.roots.set("root", snapshot([["/Alpha.md", "[[Beta]] #old"], ["/Beta.md", "#keep"]]));
+  const originalAlpha = uriToken("/Alpha.md");
+  const updatedAlpha = uriToken("/Alpha.md");
+  content.roots.set("root", await snapshot([[originalAlpha, "[[Beta]] #old"], ["/Beta.md", "#keep"]]));
   cp.requestRebuild();
   await cp.waitForCurrentBuild();
   const original = cp.getAllNotes()[0];
-  content.roots.set("root", snapshot([["/Alpha.md", "[[Missing]] #new"], ["/Beta.md", "#updated"]]));
+  content.roots.set("root", await snapshot([[updatedAlpha, "[[Missing]] #new"], ["/Beta.md", "#updated"]]));
   content.observe(() => {
     assert.deepEqual(cp.getBacklinks("/Beta.md"), []);
     assert.deepEqual(cp.getUnresolvedLinks("/Alpha.md"), ["Missing"]);
     assert.deepEqual(cp.getVaultData(), { notes: ["Alpha", "Beta"], tags: ["new", "updated"] });
+    assert.equal(cp.resolveLinkUri("Alpha"), originalAlpha);
   });
   cp.refreshContent("root", ["/Alpha.md", "/Beta.md"]);
   assert.equal(content.publications.length, 2, "idle content publishes synchronously");
@@ -115,18 +125,20 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    const initial = snapshot([["/Alpha.md", "#initial"]]);
+    const initialUri = uriToken("/Alpha.md");
+    const latestBeta = uriToken("/Beta.md");
+    const initial = await snapshot([[initialUri, "#initial"]]);
     h.roots.set("root", initial);
     const first = h.hold();
     let followUp: ReturnType<typeof h.hold> | undefined;
     h.observe(() => {
       if (h.publications.length === 1) {
-        assert.equal(p.resolveLinkUri("Alpha"), "/Alpha.md");
+        assert.equal(p.resolveLinkUri("Alpha"), initialUri);
         assert.deepEqual(p.getVaultData(), { notes: ["Alpha"], tags: ["initial"] });
         followUp = h.hold();
       } else {
         assert.equal(p.resolveLinkUri("Alpha"), undefined);
-        assert.equal(p.resolveLinkUri("Beta"), "/Beta.md");
+        assert.equal(p.resolveLinkUri("Beta"), latestBeta);
         assert.deepEqual(p.getBacklinks("/Beta.md"), ["/Gamma.md"]);
         assert.deepEqual(p.getVaultData(), { notes: ["Beta", "Gamma"], tags: ["latest"] });
       }
@@ -134,15 +146,12 @@ async function main(): Promise<void> {
     p.requestRebuild();
     const firstBuild = p.waitForCurrentBuild();
     await first.reached;
-    // Mutating the source maps cannot change the inputs/URI entries already
-    // captured by the held build.
-    initial.inputs.clear();
-    initial.uris.clear();
-    h.roots.set("root", snapshot([["/Alpha.md", "#middle"], ["/Beta.md", "#middle"]]));
+    // Replace the root while its first snapshot is still being published.
+    h.roots.set("root", await snapshot([["/Alpha.md", "#middle"], ["/Beta.md", "#middle"]]));
     p.requestRebuild();
     p.refreshContent("root", ["/Beta.md"]);
     p.requestRebuild();
-    h.roots.set("root", snapshot([["/Beta.md", "#latest"], ["/Gamma.md", "[[Beta]]"]]));
+    h.roots.set("root", await snapshot([[latestBeta, "#latest"], ["/Gamma.md", "[[Beta]]"]]));
     p.refreshContent("root", ["/Beta.md", "/Gamma.md"]);
     assert.deepEqual(p.getAllNotes(), []);
     assert.deepEqual(h.fallbacks, []);
@@ -165,10 +174,10 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    h.roots.set("root", snapshot([["/Alpha.md", "#old"], ["/Beta.md", "#old"]]));
+    h.roots.set("root", await snapshot([["/Alpha.md", "#old"], ["/Beta.md", "#old"]]));
     p.requestRebuild();
     await p.waitForCurrentBuild();
-    const missingInput = snapshot([["/Alpha.md", "#partial"]]);
+    const missingInput = await snapshot([["/Alpha.md", "#partial"]]);
     h.roots.set("root", missingInput);
     p.refreshContent("root", ["/Alpha.md", "/Beta.md"]);
     p.refreshContent("absent-root", ["/Alpha.md"]);
@@ -178,7 +187,7 @@ async function main(): Promise<void> {
     ]);
     assert.deepEqual(p.getVaultData(), { notes: ["Alpha", "Beta"], tags: ["old"] });
     assert.equal(h.publications.length, 1, "missing input batches never partially publish");
-    h.roots.set("root", snapshot([["/Alpha.md", "#partial"], ["/New.md", "#new"]]));
+    h.roots.set("root", await snapshot([["/Alpha.md", "#partial"], ["/New.md", "#new"]]));
     p.refreshContent("root", ["/Alpha.md", "/New.md"]);
     assert.deepEqual(h.fallbacks[2], { root: "root", reason: "content-patch-index-missing" });
     assert.deepEqual(p.getVaultData(), { notes: ["Alpha", "Beta"], tags: ["old"] });
@@ -190,12 +199,12 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    h.roots.set("root", snapshot([["/Alpha.md", "#first"]]));
+    h.roots.set("root", await snapshot([["/Alpha.md", "#first"]]));
     const gate = h.hold();
     p.requestRebuild();
     const build = p.waitForCurrentBuild();
     await gate.reached;
-    h.roots.set("root", snapshot([["/Alpha.md", "#partial"]]));
+    h.roots.set("root", await snapshot([["/Alpha.md", "#partial"]]));
     p.refreshContent("root", ["/Alpha.md", "/Missing.md"]);
     p.refreshContent("absent-root", ["/Alpha.md"]);
     assert.deepEqual(h.fallbacks, [
@@ -213,16 +222,17 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    h.roots.set("root", snapshot([["/Retained.md", "#retained"]]));
+    const retained = uriToken("/Retained.md");
+    h.roots.set("root", await snapshot([[retained, "#retained"]]));
     p.requestRebuild();
     await p.waitForCurrentBuild();
     const failure = new Error("controlled cooperative failure");
-    h.roots.set("root", snapshot([["/Failed.md", "#failed"]]));
+    h.roots.set("root", await snapshot([["/Failed.md", "#failed"]]));
     const gate = h.hold();
     p.requestRebuild();
     const failedBuild = p.waitForCurrentBuild();
     await gate.reached;
-    h.roots.set("root", snapshot([["/Recovered.md", "#recovered"]]));
+    h.roots.set("root", await snapshot([["/Recovered.md", "#recovered"]]));
     p.requestRebuild();
     const followUp = h.hold();
     gate.fail(failure);
@@ -230,7 +240,7 @@ async function main(): Promise<void> {
     await followUp.reached;
     assert.deepEqual(h.errors, [failure], "ordinary failure reports once");
     assert.equal(h.publications.length, 1);
-    assert.equal(p.resolveLinkUri("Retained"), "/Retained.md");
+    assert.equal(p.resolveLinkUri("Retained"), retained);
     assert.deepEqual(p.getVaultData(), { notes: ["Retained"], tags: ["retained"] });
     followUp.release();
     await p.waitForCurrentBuild();
@@ -243,7 +253,7 @@ async function main(): Promise<void> {
     await retry;
     assert.deepEqual(h.errors, [failure, failure]);
     assert.equal(h.publications.length, 2);
-    h.roots.set("root", snapshot([["/Retry.md", "#retry"]]));
+    h.roots.set("root", await snapshot([["/Retry.md", "#retry"]]));
     p.requestRebuild();
     await p.waitForCurrentBuild();
     assert.deepEqual(p.getVaultData(), { notes: ["Retry"], tags: ["retry"] });
@@ -254,10 +264,10 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    h.roots.set("root", snapshot([["/Retained.md", "#retained"]]));
+    h.roots.set("root", await snapshot([["/Retained.md", "#retained"]]));
     p.requestRebuild();
     await p.waitForCurrentBuild();
-    h.roots.set("root", snapshot([["/Late.md", "#late"]]));
+    h.roots.set("root", await snapshot([["/Late.md", "#late"]]));
     const gate = h.hold();
     p.requestRebuild();
     const build = p.waitForCurrentBuild();
@@ -280,12 +290,12 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    h.roots.set("root", snapshot([["/Cancelled.md", "#cancelled"]]));
+    h.roots.set("root", await snapshot([["/Cancelled.md", "#cancelled"]]));
     const gate = h.hold();
     p.requestRebuild();
     const build = p.waitForCurrentBuild();
     await gate.reached;
-    h.roots.set("root", snapshot([["/Follow.md", "#follow"]]));
+    h.roots.set("root", await snapshot([["/Follow.md", "#follow"]]));
     p.requestRebuild();
     gate.fail(new VaultIndexBuildCancelled());
     await build;
@@ -299,16 +309,16 @@ async function main(): Promise<void> {
   {
     const h = harness();
     const p = h.publication;
-    const first = snapshot([["/Same.md", "#first"]]);
-    const last = snapshot([["/Same.md", "#last"]]);
-    first.uris.set("/Same.md", "custom://original/first%20token");
-    last.uris.set("/Same.md", "custom://original/last%2520token");
+    const firstUri = uriToken("custom://vault/Same.md");
+    const lastUri = uriToken("custom://vault/Same.md");
+    const first = await snapshot([[firstUri, "#first"]]);
+    const last = await snapshot([[lastUri, "#last"]]);
     h.roots.set("first", first);
     h.roots.set("last", last);
     p.requestRebuild();
     await p.waitForCurrentBuild();
     assert.deepEqual(p.getAllNotes().map((note) => note.tags), [["first"], ["last"]]);
-    assert.equal(p.resolveLinkUri("Same"), "custom://original/last%2520token");
+    assert.equal(p.resolveLinkUri("Same"), lastUri);
     assert.deepEqual(p.getVaultData(), { notes: ["Same"], tags: ["first", "last"] });
     p.dispose();
     console.log("  ✓ root order and duplicate inputs survive while duplicate URI keys use the last original token");
