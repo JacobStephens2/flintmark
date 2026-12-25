@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 let failed = 0;
 function test(name: string, fn: () => void): void {
@@ -206,13 +206,24 @@ test("publish rejects a missing release tag and a missing candidate source commi
   }
 });
 
+function ghPath(bin: string): string {
+  // Windows separates PATH with `;`. A `:` join never puts this directory on PATH.
+  const current = process.env.PATH;
+  return current ? `${bin}${delimiter}${current}` : bin;
+}
+
 function fakeGh(targetCommitish: string | undefined, tagName = releaseTag, status = 0): string {
   const bin = mkdtempSync(join(tmpdir(), "flintmark-release-gh-"));
   const response = JSON.stringify({
     tagName,
     ...(targetCommitish === undefined ? {} : { targetCommitish }),
   });
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s' '${response.replace(/'/g, `'\\''`)}'\nexit ${status}\n`, { mode: 0o755 });
+  // Windows CreateProcess will not run a `#!/bin/sh` shim.
+  const exitCode = status === 0 ? 0 : 1;
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+process.stdout.write(${JSON.stringify(response)});
+process.exit(${exitCode});
+`, { mode: 0o755 });
   chmodSync(join(bin, "gh"), 0o755);
   return bin;
 }
@@ -224,7 +235,7 @@ test("a published release must target the verified checkout, not merely reuse th
     const commit = git(cwd, ["rev-parse", "HEAD"]);
     tagRelease(cwd, commit);
     writeManifest(cwd, commit);
-    const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: `${bin}:${process.env.PATH}` });
+    const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: ghPath(bin) });
     assert.notEqual(result.status, 0);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, new RegExp(`published release target is ${otherCommit}, not verified checkout ${commit}`));
@@ -242,7 +253,7 @@ test("a published release rejects the default branch name even when that branch 
     tagRelease(cwd, commit);
     writeManifest(cwd, commit);
     assert.equal(git(cwd, ["rev-parse", "refs/heads/main"]), commit);
-    const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: `${bin}:${process.env.PATH}` });
+    const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: ghPath(bin) });
     assert.notEqual(result.status, 0);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, new RegExp(`published release target is main, not verified checkout ${commit}`));
@@ -260,7 +271,7 @@ test("a published release at the verified checkout is accepted", () => {
     try {
       tagRelease(cwd, commit);
       writeManifest(cwd, commit);
-      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: `${bin}:${process.env.PATH}` });
+      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: ghPath(bin) });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, `${commit}\n`);
     } finally {
@@ -283,7 +294,7 @@ test("a published release rejects a different tag name, a missing target, and an
       [fakeGh(commit, releaseTag, 1), commit, 1, /published release v1\.2\.3 could not be read/],
     ];
     for (const [bin, , , reason] of cases) {
-      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: `${bin}:${process.env.PATH}` });
+      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: ghPath(bin) });
       assert.notEqual(result.status, 0);
       assert.equal(result.stdout, "");
       assert.match(result.stderr, reason);
@@ -303,7 +314,7 @@ test("a published release rejects a moved tag even when the release target is st
     writeManifest(cwd, commit);
     const bin = fakeGh(commit);
     try {
-      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: `${bin}:${process.env.PATH}` });
+      const result = checkPublish(cwd, "release", releaseTag, commit, { PATH: ghPath(bin) });
       assert.notEqual(result.status, 0);
       assert.equal(result.stdout, "");
       assert.match(result.stderr, new RegExp(`release tag ${releaseTag} resolves to ${moved}, not verified checkout ${commit}`));
@@ -429,7 +440,7 @@ function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "unt
     encoding: "utf8",
     env: {
       ...gitEnv,
-      PATH: `${bin}:${process.env.PATH}`,
+      PATH: ghPath(bin),
       RELEASE_TAG: releaseTag,
       RELEASE_VERSION: "1.2.3",
       VERIFIED_COMMIT: verified,

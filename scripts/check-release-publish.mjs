@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 // Caller fetches refs/tags/<tag> first. The full tag ref avoids a same-named
 // branch, and ^{commit} peels an annotated tag to the commit acceptance verified.
@@ -55,13 +56,63 @@ function acceptedCommit(tag, verified) {
   return verified;
 }
 
+function readLeader(file) {
+  let fd;
+  try {
+    fd = openSync(file, "r");
+    const buffer = Buffer.alloc(160);
+    const n = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.toString("utf8", 0, n);
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+// Node on Windows resolves `gh` through PATHEXT and will not run an
+// extensionless shim, so a later gh.exe would hide the gh bash just ran.
+function launchShebang(file, leader, args) {
+  const parts = leader.split(/\r?\n/, 1)[0].slice(2).trim().split(/[ \t]+/).filter(Boolean);
+  if (parts[0] === "/usr/bin/env" || parts[0] === "/bin/env") parts.shift();
+  const command = parts.shift();
+  if (command === "node" || (command && /[/\\]node(?:\.exe)?$/.test(command))) {
+    return { file: process.execPath, args: [...parts, file, ...args] };
+  }
+  if (process.platform !== "win32") return { file, args };
+  if (command && existsSync(command)) return { file: command, args: [...parts, file, ...args] };
+  return null;
+}
+
+function ghInvocation(args) {
+  for (const entry of (process.env.PATH || "").split(delimiter)) {
+    if (!entry) continue;
+    const exact = join(entry, "gh");
+    if (existsSync(exact)) {
+      const leader = readLeader(exact);
+      if (leader.startsWith("#!")) {
+        const launched = launchShebang(exact, leader, args);
+        if (launched) return launched;
+      } else if (process.platform !== "win32") {
+        return { file: exact, args };
+      }
+    }
+    if (process.platform === "win32") {
+      const exe = join(entry, "gh.exe");
+      if (existsSync(exe)) return { file: exe, args };
+    }
+  }
+  return { file: "gh", args };
+}
+
 // targetCommitish is the string the Release API stored. A branch name can
 // point at this commit today and another tomorrow, so only the verified
 // commit id is a publishable target.
 function publishedRelease(tag) {
+  const launch = ghInvocation(["release", "view", tag, "--json", "tagName,targetCommitish"]);
   let output;
   try {
-    output = execFileSync("gh", ["release", "view", tag, "--json", "tagName,targetCommitish"], {
+    output = execFileSync(launch.file, launch.args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
