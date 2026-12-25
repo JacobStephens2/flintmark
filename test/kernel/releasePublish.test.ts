@@ -206,10 +206,10 @@ test("publish rejects a missing release tag and a missing candidate source commi
   }
 });
 
-function ghPath(bin: string): string {
+function ghPath(...entries: string[]): string {
   // Windows separates PATH with `;`. A `:` join never puts this directory on PATH.
   const current = process.env.PATH;
-  return current ? `${bin}${delimiter}${current}` : bin;
+  return [...entries, ...(current ? [current] : [])].join(delimiter);
 }
 
 function fakeGh(targetCommitish: string | undefined, tagName = releaseTag, status = 0): string {
@@ -423,24 +423,40 @@ if (args[1] === "edit") {
 process.exit(1);
 `, { mode: 0o755 });
   chmodSync(join(bin, "gh"), 0o755);
-  writeFileSync(join(bin, "curl"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CURL_LOG\"\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "curl"), `const fs = require("fs");
+fs.appendFileSync(process.env.CURL_LOG, process.argv.slice(2).join(" ") + "\\n");
+process.exit(0);
+`, { mode: 0o755 });
   chmodSync(join(bin, "curl"), 0o755);
   return bin;
 }
 
+function installCurlDecoy(cwd: string): string {
+  const decoy = join(cwd, "curl-decoy");
+  mkdirSync(decoy);
+  writeFileSync(join(decoy, "curl"), "#!/bin/sh\nprintf '%s\\n' 'decoy curl' >&2\nexit 1\n", { mode: 0o755 });
+  chmodSync(join(decoy, "curl"), 0o755);
+  return decoy;
+}
+
 function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "untagged", verified = repo.commit) {
   const bin = installPublishFakes(repo.cwd, mode);
+  const decoy = installCurlDecoy(repo.cwd);
   const log = join(repo.cwd, "gh.log");
   const curlLog = join(repo.cwd, "curl.log");
   const state = join(repo.cwd, "gh.json");
   writeFileSync(log, "");
   writeFileSync(curlLog, "");
-  const result = spawnSync("bash", ["-c", runBlock("Create / update GitHub Release")], {
+  // Git Bash resolves `curl` to /usr/bin/curl before an extensionless shim, so
+  // the public-download probe retried that curl and the step failed. Call the
+  // Node double from this shell. The decoy is earlier on PATH and exits 1.
+  const script = `curl() { node "$FLINTMARK_CURL_SHIM" "$@"; }\n${runBlock("Create / update GitHub Release")}`;
+  const result = spawnSync("bash", ["-c", script], {
     cwd: repo.cwd,
     encoding: "utf8",
     env: {
       ...gitEnv,
-      PATH: ghPath(bin),
+      PATH: ghPath(decoy, bin),
       RELEASE_TAG: releaseTag,
       RELEASE_VERSION: "1.2.3",
       VERIFIED_COMMIT: verified,
@@ -450,6 +466,7 @@ function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "unt
       GH_STATE: state,
       GH_MODE: mode,
       CURL_LOG: curlLog,
+      FLINTMARK_CURL_SHIM: join(bin, "curl"),
     },
   });
   const commands = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]);
@@ -460,11 +477,18 @@ function ghCreated(commands: string[][]): boolean {
   return commands.some((args) => args[0] === "release" && (args[1] === "create" || args[1] === "edit"));
 }
 
+function assertPublicDownloads(cwd: string): void {
+  const log = readFileSync(join(cwd, "curl.log"), "utf8");
+  assert.equal(log.includes(`releases/download/${releaseTag}/flintmark-1.2.3.vsix`), true, log);
+  assert.equal(log.includes(`releases/download/${releaseTag}/SHA256SUMS.txt`), true, log);
+}
+
 test("the release publish step publishes only at the verified checkout", () => {
   const repo = initPublishRepo();
   try {
     const { result, commands } = runPublishStep(repo, "record");
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assertPublicDownloads(repo.cwd);
     const create = commands.find((args) => args[1] === "create");
     assert.ok(create, "expected a release create");
     assert.equal(create[create.indexOf("--target") + 1], repo.commit);
@@ -527,7 +551,8 @@ test("the release publish step binds an untagged draft to the verified checkout 
   const repo = initPublishRepo();
   try {
     const { result, commands } = runPublishStep(repo, "untagged");
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assertPublicDownloads(repo.cwd);
     const retarget = commands.find((args) => args[1] === "edit" && args[2] === "untagged-abc123");
     assert.ok(retarget, "expected the untagged draft to be bound to the release tag");
     assert.equal(retarget[retarget.indexOf("--tag") + 1], releaseTag);
