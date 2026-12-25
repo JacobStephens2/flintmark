@@ -63,7 +63,10 @@ The Release workflow calls the full acceptance matrix before publishing. It buil
 one clean VSIX, tests that exact package across Ubuntu x64, Windows x64,
 Windows ARM64, and macOS ARM64 in VS Code, VSCodium, and Cursor, and publishes
 only after every job and the complete-matrix audit pass. No untested rebuild is
-substituted after acceptance. It publishes two assets:
+substituted after acceptance. The publish step fails if the release tag no
+longer resolves to the checkout commit acceptance already verified and to the
+candidate manifest's source commit, or if the GitHub Release target commit is
+not that same commit. It publishes two assets:
 
 - flintmark-X.Y.Z.vsix — the VS Code extension.
 - SHA256SUMS.txt — the VSIX checksum.

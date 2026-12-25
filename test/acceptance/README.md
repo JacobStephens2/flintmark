@@ -64,4 +64,6 @@ the suite uses DOM/geometry/content assertions and captures screenshots for revi
 Every matrix member must have one successful summary for the same source and VSIX.
 Missing, skipped, failed, or cancelled jobs block the aggregate gate. No test retry
 is hidden. The release workflow downloads and publishes the already accepted
-candidate; it never rebuilds the VSIX after the matrix passes.
+candidate; it never rebuilds the VSIX after the matrix passes. Publication fails
+unless the release tag still resolves to that candidate source commit and the
+GitHub Release target is the same commit.
