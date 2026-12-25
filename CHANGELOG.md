@@ -5,6 +5,8 @@ the editor stabilizes for the Marketplace.
 
 ## Unreleased
 
+- **Release publication.** The GitHub Release is published only when the release tag still resolves to the checkout commit acceptance verified and to the candidate manifest's source commit, and the release target is that same commit.
+
 - **Workspace note links.** Opening a local link no longer reads or opens a joined path that leaves the workspace. A missing note is still created only as a sibling of the current note.
 
 ## 0.33.3
