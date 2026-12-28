@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {
-  checkInteractiveDesktop, completeRun, stagePlan, startRun, validateStageEvidence,
+  checkInteractiveDesktop, runAcceptance, validateStageEvidence, verifyMatrix,
 } from "../../scripts/ci/acceptanceEvidence.mjs";
+import { editorArchive } from "../../scripts/ci/editor-archives.mjs";
 
 const digest = "a".repeat(64);
 
@@ -51,11 +52,6 @@ function test(name: string, run: () => void) {
     console.error("  ✗ " + name + "\n      " + (error as Error).message);
   }
 }
-
-test("the editor plan keeps the 14 stage entrypoints, order, timeouts, output locations and install requirements", () => {
-  assert.deepEqual(stagePlan.map(({ name, script, installed, timeoutMs, outputDirectory }) =>
-    [name, script, installed, timeoutMs, outputDirectory]), expectedStages);
-});
 
 test("failed or interrupted stages cannot pass even if installed evidence is unavailable", () => {
   for (const exitCode of [1, null]) {
@@ -168,17 +164,19 @@ function rawCorpus() {
   };
 }
 
-function validateCorpus(raw: ReturnType<typeof rawCorpus>, fingerprint: RawEvidence["fingerprint"] = file => {
+function corpusFingerprint(file: string) {
   assert.match(file, /^C:\\original-runner\\case-\d+\.md$/);
   return { sha256: "c".repeat(64), bytes: 7 };
-}) {
+}
+
+function validateCorpus(raw: ReturnType<typeof rawCorpus>, fingerprint = corpusFingerprint) {
   return validate("corpus", { files: { ...installed, "corpus-summary.json": raw }, fingerprint });
 }
 
+const corpus = { files: 14, editSaveChecks: 42, durationMs: 100, peakWorkingSetBytes: 2048 };
+
 test("all 14 corpus files contribute three checks and retain performance fields", () => {
-  assert.deepEqual(validateCorpus(rawCorpus()), {
-    corpus: { files: 14, editSaveChecks: 42, durationMs: 100, peakWorkingSetBytes: 2048 },
-  });
+  assert.deepEqual(validateCorpus(rawCorpus()), { corpus });
 });
 
 test("corpus rejects per-check digest mismatch, final-file digest mismatch and final-file byte mismatch", () => {
@@ -238,8 +236,8 @@ test("workspace stress rejects failed, mis-sized, idle or unclean runs", () => {
   }
 });
 
+const desktop = { sessionId: 1, interactive: true, width: 1600, height: 1200 };
 test("an interactive Windows desktop requires a positive session and display size", () => {
-  const desktop = { sessionId: 1, interactive: true, width: 1600, height: 1200 };
   assert.doesNotThrow(() => checkInteractiveDesktop(desktop));
   for (const invalid of [{ sessionId: 0 }, { interactive: false }, { width: 0 }, { height: 0 }]) {
     assert.throws(() => checkInteractiveDesktop({ ...desktop, ...invalid }), /requires an interactive desktop/);
@@ -247,19 +245,235 @@ test("an interactive Windows desktop requires a positive session and display siz
   assert.throws(() => checkInteractiveDesktop(undefined), /requires an interactive desktop/);
 });
 
-test("run completion checks externally supplied local identity and refuses partial evidence", () => {
-  const expected = { platform: "linux", arch: "arm64", editor: "vscode", sourceCommit: "a".repeat(40), vsixSha256: digest };
-  const report = startRun({ ...expected, version: "1.2.3" });
-  assert.equal(report.passed, false);
-  assert.throws(() => completeRun(report, expected), /Stage order or count/);
-  const measured = {
-    ...report,
-    stages: expectedStages.map(([name]) => ({ name, exitCode: 0 })),
-    saveBarrier: { cases: 10 }, corpus: { files: 14, editSaveChecks: 42 }, workspace, visibleWheel: wheel,
+const candidate = { sourceCommit: "a".repeat(40), vsixSha256: digest, version: "1.2.3" };
+const target = { ...candidate, platform: "linux", arch: "x64", editor: "vscode" };
+
+const logTail = "x".repeat(16_000);
+type Descriptor = { name: string; script: string; installed: boolean; timeoutMs: number; outputDirectory: string };
+
+function scriptedHost() {
+  const writes: string[] = [];
+  const launches: Descriptor[] = [];
+  const events: string[] = [];
+  const artifacts: object[] = [];
+  const scroll = (count: number) => ({ results: Array.from({ length: count }, () => ({ pass: true })), pageErrors: [] });
+  const files: Record<string, Record<string, unknown>> = {
+    "save-barrier": { "save-barrier.json": rawSaveBarrier() },
+    "native-scroll": { "results/results.json": scroll(93) },
+    "observer-controls": { "results/results.json": scroll(6) },
+    corpus: { "corpus-summary.json": rawCorpus() },
+    workspace: { "workspace-stress.json": { ...rawWorkspace(), work: "test-workspace" } },
   };
-  assert.deepEqual(completeRun(measured, expected), { ...measured, passed: true });
-  assert.throws(() => completeRun(measured, { ...expected, arch: "x64" }), /Architecture mismatch/);
-  assert.throws(() => completeRun({ ...measured, workspace: undefined }, expected), /Workspace note count/);
+  const outcomes: Record<string, { status: number | null; signal?: string; error?: Error }> = {};
+  function save(text: string) {
+    writes.push(text);
+    events.push("summary");
+  }
+  const host = {
+    createSummary(text: string) {
+      assert.equal(writes.length, 0, "existing summary");
+      save(text);
+    },
+    writeSummary: save,
+    generateCorpus() { events.push("generate"); },
+    probeDesktop: () => desktop,
+    writeDesktop(value: object) { artifacts.push(value); },
+    writeOutput(text: string) { events.push(text); },
+    warnDiagnostics(count: number) { events.push(`warn ${count}`); },
+    executeStage(stage: Descriptor) {
+      const { name } = stage;
+      events.push(name);
+      launches.push(stage);
+      return {
+        status: 0, signal: null, durationMs: 20, ...outcomes[name],
+        readLog: () => name === "livepreview-viewport-clock" ? wheelLog(wheel) + "\n" + logTail : "",
+        readJson(file: string) {
+          events.push(file);
+          if (file === "installed-candidate.json") return installed[file];
+          return files[name][file];
+        },
+        fingerprint: corpusFingerprint,
+        runControl: (mode: string, work: string) => events.push(`${mode} ${work}`),
+      };
+    },
+  };
+  return {
+    host, launches, writes, events, outcomes, artifacts, files,
+    latest: () => JSON.parse(writes.at(-1)!),
+  };
+}
+
+test("an existing summary survives exclusive creation failure byte for byte", () => {
+  const { host, writes, events } = scriptedHost();
+  writes.push("  earlier summary\n");
+  assert.throws(() => runAcceptance(target, host), /existing summary/);
+  assert.deepEqual(writes, ["  earlier summary\n"]);
+  assert.deepEqual(events, []);
+});
+
+test("Windows keeps the invalid desktop artifact and stops before any stage", () => {
+  const { host, artifacts, launches, latest } = scriptedHost();
+  const invalid = { ...desktop, sessionId: 0 };
+  host.probeDesktop = () => invalid;
+  assert.throws(() => runAcceptance({ ...target, platform: "win32" }, host), /requires an interactive desktop/);
+  assert.deepEqual(artifacts, [invalid]);
+  assert.deepEqual(launches, []);
+  assert.deepEqual(latest().desktop, invalid);
+  assert.match(latest().error, /requires an interactive desktop/);
+  assert.equal(latest().passed, false);
+});
+
+test("a missing log preserves the returned exit and earlier measurements before propagating the error", () => {
+  const { host, launches, writes, latest } = scriptedHost();
+  const missing = new Error("missing runner.log");
+  const execute = host.executeStage;
+  host.executeStage = stage => {
+    const result = execute(stage);
+    if (stage.name === "native-scroll") result.readLog = () => {
+      assert.equal(latest().stages.at(-1).name, stage.name);
+      throw missing;
+    };
+    return result;
+  };
+  assert.throws(() => runAcceptance(target, host), error => error === missing);
+  assert.deepEqual(launches.map(stage => stage.name), ["integration", "save-barrier", "native-scroll"]);
+  assert.equal(JSON.parse(writes.at(-2)!).error, undefined);
+  const report = latest();
+  assert.equal(report.passed, false);
+  assert.equal(report.error, missing.stack);
+  assert.equal(report.saveBarrier.cases, 10);
+  assert.deepEqual(report.stages.at(-1), {
+    name: "native-scroll", exitCode: 0, signal: null, durationMs: 20, installed: false,
+  });
+});
+
+test("all 14 stages save exits before reads and validated measurements before diagnostics or the next launch", () => {
+  const { host, events, launches, writes, latest, artifacts } = scriptedHost();
+  const windows = { ...target, platform: "win32" };
+  const completed = runAcceptance(windows, host);
+  assert.deepEqual(launches.map(({ name, script, installed, timeoutMs, outputDirectory }) =>
+    [name, script, installed, timeoutMs, outputDirectory]), expectedStages);
+  const snapshots = writes.map(text => JSON.parse(text));
+  assert.deepEqual(snapshots[0], { ...windows, stages: [], passed: false });
+  assert.deepEqual(artifacts, [desktop]);
+  assert.deepEqual(snapshots[1].desktop, desktop);
+  assert.deepEqual(events.slice(0, 4), ["summary", "generate", "summary", "integration"]);
+  assert.equal(writes.length, 2 + 2 * expectedStages.length + 1);
+  const measurements = new Map<string, [string, unknown]>([
+    ["save-barrier", ["saveBarrier", { cases: 10, hostDiagnostics: rawSaveBarrier().hostDiagnostics }]],
+    ["livepreview-viewport-clock", ["visibleWheel", wheel]],
+    ["corpus", ["corpus", corpus]],
+    ["workspace", ["workspace", workspace]],
+  ]);
+  for (const [index, [name, , installed]] of expectedStages.entries()) {
+    const before = 2 + 2 * index;
+    const raw = snapshots[before];
+    const checked = snapshots[before + 1];
+    assert.equal(raw.stages.length, index + 1);
+    assert.deepEqual(raw.stages.at(-1), { name, installed, exitCode: 0, signal: null, durationMs: 20 });
+    assert.deepEqual(checked.stages, raw.stages);
+    const measurement = measurements.get(name);
+    if (measurement) {
+      const [field, value] = measurement;
+      assert.equal(raw[field], undefined);
+      assert.deepEqual(checked[field], value);
+    }
+    const start = events.indexOf(name);
+    assert.equal(events[start + 1], "summary");
+    assert.equal(events.slice(0, start).filter(event => event === "summary").length, before);
+  }
+  const warning = events.indexOf("warn 1");
+  assert.deepEqual(events.slice(warning - 2, warning + 2), ["save-barrier.json", "summary", "warn 1", "native-scroll"]);
+  assert(events.includes(logTail));
+  assert(snapshots.slice(0, -1).every(report => report.passed === false));
+  assert.equal(latest().passed, true);
+  assert.equal(completed.passed, true);
+  assert.equal(events.at(-1), writes.at(-1));
+  assert.equal(writes.at(-1), JSON.stringify(completed, null, 2) + "\n");
+});
+
+test("a saved run verifies in its matching hosted matrix cell", () => {
+  const proof = verifyMatrix(candidate, cell => {
+    const { host, latest } = scriptedHost();
+    runAcceptance({ ...candidate, ...cell }, host);
+    return { summaries: [latest()], archiveSha256: editorArchive(cell.editor, cell.platform, cell.arch).sha256 };
+  });
+  assert.equal(proof.passed, true);
+  assert.equal(proof.rows.length, 12);
+  assert.deepEqual(proof.rows[0].workspace, workspace);
+});
+
+test("interruption keeps the signal, process error and Save barrier measurements and stops immediately", () => {
+  const { host, outcomes, launches, latest, events } = scriptedHost();
+  outcomes["native-scroll"] = { status: null, signal: "SIGKILL", error: new Error("timed out") };
+  assert.throws(() => runAcceptance(target, host), /native-scroll failed/);
+  assert.equal(launches.length, 3);
+  assert.equal(latest().passed, false);
+  assert.match(latest().error, /native-scroll failed/);
+  assert.equal(latest().saveBarrier.cases, 10);
+  assert.deepEqual(latest().stages.at(-1), {
+    name: "native-scroll", exitCode: null, signal: "SIGKILL", error: "timed out", durationMs: 20, installed: false,
+  });
+  assert(!events.includes("results/results.json"));
+});
+
+test("invalid measurements after zero exit leave only previously validated fields", () => {
+  const { host, files, launches, latest } = scriptedHost();
+  files["save-barrier"]["save-barrier.json"] = { ...rawSaveBarrier(), passed: false };
+  assert.throws(() => runAcceptance(target, host), /Save barrier must pass/);
+  assert.equal(launches.length, 2);
+  assert.equal(latest().passed, false);
+  assert.equal(latest().saveBarrier, undefined);
+  assert.equal(latest().stages.at(-1).name, "save-barrier");
+  assert.equal(latest().stages.at(-1).exitCode, 0);
+  assert.match(latest().error, /Save barrier must pass/);
+});
+
+test("macOS Cursor runs source then webview controls before rejecting a failed or interrupted workspace", () => {
+  for (const status of [1, null]) {
+    const { host, outcomes, events, latest } = scriptedHost();
+    outcomes.workspace = { status };
+    assert.throws(() => runAcceptance({ ...target, platform: "darwin", editor: "cursor" }, host), /workspace failed/);
+    assert.deepEqual(events.slice(-4), ["workspace-stress.json", "source test-workspace", "webview test-workspace", "summary"]);
+    assert.equal(latest().stages.at(-1).exitCode, status);
+    assert.equal(latest().corpus.editSaveChecks, 42);
+    assert.equal(latest().workspace, undefined);
+    assert.equal(latest().passed, false);
+  }
+});
+
+test("completion rejects an invalid checkout identity even after every stage succeeds", () => {
+  const { host, latest, writes } = scriptedHost();
+  assert.throws(() => runAcceptance({ ...target, sourceCommit: "unknown" }, host), /Candidate source commit/);
+  assert.deepEqual(latest().workspace, workspace);
+  assert(writes.every(text => !JSON.parse(text).passed));
+});
+
+test("a failed passing write rethrows and saves a failing summary with all measurements", () => {
+  const { host, latest, events } = scriptedHost();
+  const failure = new Error("summary write failed");
+  const write = host.writeSummary;
+  host.writeSummary = text => {
+    if (JSON.parse(text).passed) throw failure;
+    write(text);
+  };
+  assert.throws(() => runAcceptance(target, host), error => error === failure);
+  assert.deepEqual(latest().workspace, workspace);
+  assert.equal(latest().passed, false);
+  assert.equal(latest().error, failure.stack);
+  assert(!events.some(event => event.includes('"passed": true')));
+});
+
+test("an output failure after the passing write restores a failing summary", () => {
+  const { host, writes, latest } = scriptedHost();
+  host.writeOutput = text => {
+    if (text.startsWith("{")) throw "output closed";
+  };
+  assert.throws(() => runAcceptance(target, host), error => error === "output closed");
+  assert.equal(JSON.parse(writes.at(-2)!).passed, true);
+  assert.equal(latest().passed, false);
+  assert.equal(latest().error, "output closed");
+  assert.deepEqual(latest().workspace, workspace);
 });
 
 if (failed) process.exitCode = 1;
