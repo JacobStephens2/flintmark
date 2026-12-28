@@ -260,8 +260,11 @@ export function runAcceptance(expected, host) {
     try {
       save();
     } catch (writeError) {
-      // Preserve the failure that stopped the run even if the summary cannot be updated.
-      if (error instanceof Error && Object.isExtensible(error)) error.summaryWriteError = writeError;
+      try {
+        if (error instanceof Error) error.summaryWriteError = writeError;
+      } catch {
+        // Host errors can reject additional properties. Always rethrow the original failure.
+      }
     }
     throw error;
   }

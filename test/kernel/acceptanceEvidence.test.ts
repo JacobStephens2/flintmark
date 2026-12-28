@@ -368,8 +368,18 @@ test("a failed recovery write preserves the original log error and records the w
   assert.throws(() => runAcceptance(target, host), error => error === missing);
   assert.equal(missing.summaryWriteError, diskFull);
   assert.equal(launches.length, 1);
+  assert.equal(latest().error, undefined);
   assert.equal(latest().passed, false);
   assert.equal(latest().stages.at(-1).exitCode, 0);
+});
+
+test("a read-only summaryWriteError cannot mask a setup failure when recovery fails", () => {
+  const { host, launches } = scriptedHost();
+  const original = Object.defineProperty(new Error("setup failed"), "summaryWriteError", { value: undefined });
+  host.generateCorpus = () => { throw original; };
+  host.writeSummary = () => { throw new Error("disk full"); };
+  assert.throws(() => runAcceptance(target, host), error => error === original);
+  assert.deepEqual(launches, []);
 });
 
 test("all 14 stages save exits before reads and validated measurements before diagnostics or the next launch", () => {
