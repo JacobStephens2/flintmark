@@ -6,7 +6,7 @@
 // single parser factory used by BOTH the editor and the headless tests, so they
 // can never drift (a real bug we hit in Slice 2).
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import type { MarkdownConfig } from "@lezer/markdown";
+import type { InlineContext, MarkdownConfig } from "@lezer/markdown";
 import { HighlightStyle, StreamLanguage, type Language } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
@@ -98,6 +98,10 @@ const Highlight: MarkdownConfig = {
   ],
 };
 
+// Lezer tries each overlapping [[ in turn. Remember a failed search up to
+// the newline so a run of unmatched brackets scans the line only once.
+const noWikiCloseBefore = new WeakMap<InlineContext, number>();
+
 /** [[wikilink]] or [[target|alias]] */
 const WikiLink: MarkdownConfig = {
   defineNodes: ["WikiLink"],
@@ -107,13 +111,18 @@ const WikiLink: MarkdownConfig = {
       before: "Link", // claim [[ before the standard link parser
       parse(cx, next, pos) {
         if (next !== CH.LB || cx.char(pos + 1) !== CH.LB) return -1;
+        if (pos < (noWikiCloseBefore.get(cx) ?? 0)) return -1;
         for (let i = pos + 2; i <= cx.end - 2; i++) {
-          if (cx.char(i) === CH.NL) return -1;
+          if (cx.char(i) === CH.NL) {
+            noWikiCloseBefore.set(cx, i);
+            return -1;
+          }
           if (cx.char(i) === CH.RB && cx.char(i + 1) === CH.RB) {
             if (i === pos + 2) return -1; // empty [[]]
             return cx.addElement(cx.elt("WikiLink", pos, i + 2));
           }
         }
+        noWikiCloseBefore.set(cx, cx.end);
         return -1;
       },
     },

@@ -88,6 +88,22 @@ test("plain blockquote is NOT treated as a callout", () => {
   );
 });
 
+test("deeply nested quotes style the line once and hide each marker once", () => {
+  const depth = 100;
+  const doc = ">".repeat(depth) + " nested quote\n\nend";
+  const set = buildDecorations(mkState(doc, doc.length));
+  assert.equal(hiddenEmptyCount(set), depth);
+  assert.equal(lineClasses(set).filter((c) => c.includes("ofm-blockquote")).length, 1);
+});
+
+test("a revealed outer callout still hides the nested quote outside the selection", () => {
+  const doc = "> [!note] Title\n>>> nested";
+  const set = buildDecorations(mkState(doc, doc.indexOf("Title")));
+  assert.equal(hiddenEmptyCount(set), 2);
+  assert.equal(hiddenEmptyCount(buildDecorations(mkState(doc, doc.length))), 0);
+  assert.ok(lineClasses(set).some((c) => c.includes("ofm-blockquote")));
+});
+
 test("horizontal rule becomes an HrWidget when the cursor is away", () => {
   const doc = "a\n\n---\n\nb";
   assert.ok(hasHrWidget(buildDecorations(mkState(doc, doc.length))));

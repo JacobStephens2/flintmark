@@ -385,6 +385,7 @@ export function buildDecorations(
   // 4. Task checkboxes: replace [ ] / [x] markers with interactive checkboxes
   //    (always shown, not reveal-gated — matches Obsidian).
   // 5. Callouts (styled blockquotes) and horizontal rules.
+  const quotes = { styledTo: -1, hiddenTo: -1, calloutLine: -1 };
   const blockEnter = (node: SyntaxNodeRef): void => {
     {
       // Frontmatter is YAML — skip block Markdown (lists/bullets, etc.) inside it.
@@ -409,7 +410,7 @@ export function buildDecorations(
           }).range(taskLine.from)
         );
       } else if (name === "Blockquote") {
-        addBlockquoteDecorations(node, state, selections, decos);
+        addBlockquoteDecorations(node, state, selections, decos, quotes);
       } else if (name === "SetextHeading1" || name === "SetextHeading2") {
         addSetextHeadingDecorations(
           node,
@@ -900,11 +901,33 @@ function addBlockquoteDecorations(
   node: SyntaxNodeRef,
   state: EditorState,
   selections: SelectionRange[],
-  decos: Range<Decoration>[]
+  decos: Range<Decoration>[],
+  quotes: { styledTo: number; hiddenTo: number; calloutLine: number }
 ): void {
+  // Lezer visits parents first. A hidden quote covers every nested marker,
+  // but a revealed parent may still contain a hidden child. Walk each hidden
+  // subtree once, independently of the line styling and callout title.
+  const reveal = shouldRevealConstruct(node.from, node.to, selections);
+  if (!reveal && node.from >= quotes.hiddenTo) {
+    quotes.hiddenTo = node.to;
+    const cur = node.node.cursor();
+    while (cur.next()) {
+      if (cur.from >= node.to) break;
+      if (cur.name === "QuoteMark") {
+        let end = cur.to;
+        if (state.doc.sliceString(end, end + 1) === " ") end += 1;
+        decos.push(Decoration.replace({}).range(cur.from, end));
+      }
+    }
+  }
+
   const firstLine = state.doc.lineAt(node.from);
+  if (firstLine.number === quotes.calloutLine) return;
   const m = CALLOUT_RE.exec(firstLine.text);
   if (!m) {
+    // All nesting levels use the same line class and content range.
+    if (node.from < quotes.styledTo) return;
+    quotes.styledTo = node.to;
     // Plain blockquote: left border + the Obsidian quote classes so the active
     // theme styles it (Things → italic + accent color on the quoted content).
     const last = state.doc.lineAt(node.to);
@@ -925,22 +948,10 @@ function addBlockquoteDecorations(
         );
       }
     }
-    // Hide the `>` marks when not editing (Obsidian shows just the quoted text
-    // inside the border). Revealed (raw `>`) while the cursor is inside.
-    if (!shouldRevealConstruct(node.from, node.to, selections)) {
-      const cur = node.node.cursor();
-      while (cur.next()) {
-        if (cur.from >= node.to) break;
-        if (cur.name === "QuoteMark") {
-          let end = cur.to;
-          if (state.doc.sliceString(end, end + 1) === " ") end += 1;
-          decos.push(Decoration.replace({}).range(cur.from, end));
-        }
-      }
-    }
     return;
   }
 
+  quotes.calloutLine = firstLine.number;
   const type = m[3].toLowerCase();
   const lastLine = state.doc.lineAt(node.to);
 
@@ -954,7 +965,7 @@ function addBlockquoteDecorations(
   }
 
   // While the cursor is inside the callout, show raw source (> and [!type]).
-  if (shouldRevealConstruct(node.from, node.to, selections)) return;
+  if (reveal) return;
 
   // Hide the `[!type]` marker on the title line. If there's NO custom title
   // text after it, show the capitalized type name instead (Obsidian behavior) —
@@ -971,17 +982,6 @@ function addBlockquoteDecorations(
     let markerTo = markerEnd;
     if (state.doc.sliceString(markerTo, markerTo + 1) === " ") markerTo += 1;
     decos.push(Decoration.replace({}).range(markerFrom, markerTo));
-  }
-
-  // Hide each `>` quote mark (+ one trailing space) within the callout.
-  const cur = node.node.cursor();
-  while (cur.next()) {
-    if (cur.from >= node.to) break;
-    if (cur.name === "QuoteMark") {
-      let end = cur.to;
-      if (state.doc.sliceString(end, end + 1) === " ") end += 1;
-      decos.push(Decoration.replace({}).range(cur.from, end));
-    }
   }
 }
 
