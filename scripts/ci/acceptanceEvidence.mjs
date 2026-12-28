@@ -52,7 +52,7 @@ const stages = [
   ...stage,
 }));
 
-export const stagePlan = stages.map(({ readEvidence, summaryField, checkSummary, ...execution }) => execution);
+const stagePlan = stages.map(({ readEvidence, summaryField, checkSummary, ...execution }) => execution);
 
 function checkStageExit(stage) {
   assert.equal(stage.exitCode, 0, `${stage.name} failed; inspect the full runner.log`);
@@ -175,7 +175,7 @@ export function checkInteractiveDesktop(desktop) {
   );
 }
 
-export function startRun({ sourceCommit, vsixSha256, version, platform, arch, editor }) {
+function startRun({ sourceCommit, vsixSha256, version, platform, arch, editor }) {
   return { desktop: undefined, sourceCommit, vsixSha256, version, platform, arch, editor, stages: [], passed: false };
 }
 
@@ -201,11 +201,73 @@ function checkCompletedRun(report, expected) {
   for (const stage of stages) stage.checkSummary?.(report[stage.summaryField]);
 }
 
-export function completeRun(report, expected) {
+function completeRun(report, expected) {
   checkCandidateIdentity(expected);
   const completed = { ...report, passed: true };
   checkCompletedRun(completed, expected);
   return completed;
+}
+
+const jsonLine = value => JSON.stringify(value, null, 2) + "\n";
+
+export function runAcceptance(expected, host) {
+  const report = startRun(expected);
+  const save = () => host.writeSummary(jsonLine(report));
+  host.createSummary(jsonLine(report));
+  try {
+    host.generateCorpus();
+    if (expected.platform === "win32") {
+      report.desktop = host.probeDesktop();
+      host.writeDesktop(report.desktop);
+      checkInteractiveDesktop(report.desktop);
+      save();
+    }
+
+    for (const stage of stagePlan) {
+      const { name, installed } = stage;
+      const result = host.executeStage({ ...stage });
+      const record = {
+        name, exitCode: result.status, signal: result.signal, error: result.error?.message,
+        durationMs: result.durationMs, installed,
+      };
+      report.stages.push(record);
+      save();
+
+      const logText = result.readLog();
+      host.writeOutput(logText.slice(-16_000));
+      if (record.exitCode !== 0 && name === "workspace" && expected.platform === "darwin" && expected.editor === "cursor") {
+        const { work } = result.readJson("workspace-stress.json");
+        result.runControl("source", work);
+        result.runControl("webview", work);
+      }
+
+      const fields = validateStageEvidence(record, expected.vsixSha256, {
+        readJson: result.readJson, logText, fingerprint: result.fingerprint,
+      });
+      Object.assign(report, fields);
+      save();
+      const diagnostics = fields.saveBarrier?.hostDiagnostics;
+      if (diagnostics?.length) host.warnDiagnostics(diagnostics.length);
+    }
+
+    const completed = completeRun(report, expected);
+    const summary = jsonLine(completed);
+    host.writeSummary(summary);
+    host.writeOutput(summary);
+    return completed;
+  } catch (error) {
+    report.error = String(error?.stack || error);
+    try {
+      save();
+    } catch (writeError) {
+      try {
+        if (error instanceof Error) error.summaryWriteError = writeError;
+      } catch {
+        // Host errors can reject additional properties. Always rethrow the original failure.
+      }
+    }
+    throw error;
+  }
 }
 
 const hostedSystems = [

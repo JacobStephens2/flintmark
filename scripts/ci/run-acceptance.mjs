@@ -3,15 +3,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import {
-  acceptanceEditors,
-  checkInteractiveDesktop,
-  completeRun,
-  stagePlan,
-  startRun,
-  validateStageEvidence,
-  workspaceWorkload,
-} from "./acceptanceEvidence.mjs";
+import { acceptanceEditors, runAcceptance, workspaceWorkload } from "./acceptanceEvidence.mjs";
 
 const repo = process.cwd();
 const harness = path.join(repo, "test/acceptance");
@@ -73,82 +65,59 @@ function runLogged(args, env, log, timeout) {
   }
 }
 
-function runWorkspaceControls(out) {
-  const failure = readJson(path.join(out, "workspace-stress.json"));
-  for (const mode of ["source", "webview"]) {
-    const controlOut = path.join(out, "native-control", mode);
-    fs.mkdirSync(controlOut, { recursive: true });
-    runLogged([path.join(harness, "native-workspace-control.mjs")], {
-      ...common,
-      FLINTMARK_OUT: controlOut,
-      FLINTMARK_NATIVE_CONTROL_WORK: failure.work,
-      FLINTMARK_NATIVE_CONTROL_MODE: mode,
-    }, path.join(controlOut, "runner.log"), 240_000);
-  }
+function runWorkspaceControl(out, mode, work) {
+  const controlOut = path.join(out, "native-control", mode);
+  fs.mkdirSync(controlOut, { recursive: true });
+  runLogged([path.join(harness, "native-workspace-control.mjs")], {
+    ...common,
+    FLINTMARK_OUT: controlOut,
+    FLINTMARK_NATIVE_CONTROL_WORK: work,
+    FLINTMARK_NATIVE_CONTROL_MODE: mode,
+  }, path.join(controlOut, "runner.log"), 240_000);
 }
 
-const expected = { platform: process.platform, arch: process.arch, editor, sourceCommit, vsixSha256: candidate.vsixSha256 };
-const report = startRun({ ...expected, version: candidate.version });
-const save = () => fs.writeFileSync(summaryFile, jsonLine(report));
-fs.writeFileSync(summaryFile, jsonLine(report), { flag: "wx" });
-try {
-  execFileSync(process.execPath, [path.join(harness, "generate-corpus.mjs")], { env: common, stdio: "inherit" });
-  if (process.platform === "win32") {
-    report.desktop = probeDesktop();
-    fs.writeFileSync(path.join(root, "desktop.json"), jsonLine(report.desktop));
-    checkInteractiveDesktop(report.desktop);
-    save();
-  }
-
-  for (const { name, script, installed, timeoutMs, outputDirectory } of stagePlan) {
-    const out = path.join(root, outputDirectory);
-    fs.mkdirSync(out, { recursive: true });
-    const log = path.join(out, "runner.log");
-    const env = {
-      ...common,
-      FLINTMARK_OUT: out,
-      FLINTMARK_TRIAGE_OUT: path.join(out, "diagnostics"),
-      FLINTMARK_ANCHOR_RESULTS: path.join(out, "results"),
-      FLINTMARK_OBSERVER_RESULTS: path.join(out, "results"),
-    };
-    const args = installed
-      ? ["--require", path.join(harness, "readiness.cjs"), "--require", path.join(harness, "installed-candidate.cjs")]
-      : [];
-    args.push(path.resolve(script));
-    const started = performance.now();
-    console.log(`Starting ${editor}/${name}`);
-    const result = runLogged(args, env, log, timeoutMs);
-    const record = {
-      name, exitCode: result.status, signal: result.signal, error: result.error?.message,
-      durationMs: performance.now() - started, installed,
-    };
-    report.stages.push(record);
-    save();
-
-    const logText = fs.readFileSync(log, "utf8");
-    process.stdout.write(logText.slice(-16_000));
-    if (record.exitCode !== 0 && name === "workspace" && process.platform === "darwin" && editor === "cursor") {
-      runWorkspaceControls(out);
-    }
-
-    const fields = validateStageEvidence(record, expected.vsixSha256, {
-      readJson: file => readJson(path.join(out, file)),
-      logText,
-      fingerprint,
-    });
-    Object.assign(report, fields);
-    save();
-    const diagnostics = fields.saveBarrier?.hostDiagnostics;
-    if (diagnostics?.length) {
-      console.warn("Known Cursor CRLF diff-worker diagnostics (also reproduced without Flintmark):", diagnostics.length);
-    }
-  }
-
-  const completed = jsonLine(completeRun(report, expected));
-  fs.writeFileSync(summaryFile, completed);
-  process.stdout.write(completed);
-} catch (error) {
-  report.error = String(error.stack || error);
-  save();
-  throw error;
+function executeStage({ name, script, installed, timeoutMs, outputDirectory }) {
+  const out = path.join(root, outputDirectory);
+  fs.mkdirSync(out, { recursive: true });
+  const log = path.join(out, "runner.log");
+  const env = {
+    ...common,
+    FLINTMARK_OUT: out,
+    FLINTMARK_TRIAGE_OUT: path.join(out, "diagnostics"),
+    FLINTMARK_ANCHOR_RESULTS: path.join(out, "results"),
+    FLINTMARK_OBSERVER_RESULTS: path.join(out, "results"),
+  };
+  const args = installed
+    ? ["--require", path.join(harness, "readiness.cjs"), "--require", path.join(harness, "installed-candidate.cjs")]
+    : [];
+  args.push(path.resolve(script));
+  const started = performance.now();
+  console.log(`Starting ${editor}/${name}`);
+  const result = runLogged(args, env, log, timeoutMs);
+  return {
+    status: result.status, signal: result.signal, error: result.error,
+    durationMs: performance.now() - started,
+    readLog: () => fs.readFileSync(log, "utf8"),
+    readJson: file => readJson(path.join(out, file)),
+    fingerprint,
+    runControl: (mode, work) => runWorkspaceControl(out, mode, work),
+  };
 }
+
+runAcceptance({
+  platform: process.platform, arch: process.arch, editor, sourceCommit,
+  vsixSha256: candidate.vsixSha256, version: candidate.version,
+}, {
+  createSummary: text => fs.writeFileSync(summaryFile, text, { flag: "wx" }),
+  writeSummary: text => fs.writeFileSync(summaryFile, text),
+  generateCorpus() {
+    execFileSync(process.execPath, [path.join(harness, "generate-corpus.mjs")], { env: common, stdio: "inherit" });
+  },
+  probeDesktop,
+  writeDesktop: desktop => fs.writeFileSync(path.join(root, "desktop.json"), jsonLine(desktop)),
+  executeStage,
+  writeOutput: text => process.stdout.write(text),
+  warnDiagnostics(count) {
+    console.warn("Known Cursor CRLF diff-worker diagnostics (also reproduced without Flintmark):", count);
+  },
+});

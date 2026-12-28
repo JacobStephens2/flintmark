@@ -64,7 +64,12 @@ VSIX passed the required editor runs and the complete OS/editor matrix, and veri
 that the VSIX selected for publication matches that candidate and matrix proof.
 
 The [Release acceptance evidence module](scripts/ci/acceptanceEvidence.mjs)
-defines the stage plan, validates run evidence, produces the matrix proof, and
+owns each editor run through `runAcceptance`. It saves each stage's exit record
+before reading logs or evidence, then saves validated measurements before
+starting the next stage. If the run stops, the module tries to save the failure
+alongside the stage records and prior measurements, then rethrows the original
+error. If that write fails, the summary may be incomplete. Check the runner
+output for the original error. The module also produces the matrix proof and
 verifies the candidate for publication.
 
 ## Save barrier
