@@ -83,6 +83,12 @@ test("[[Page]] renders as an internal link to Page", () => {
   assert.equal(links[0].attrs?.["data-ofm-link"], "Page");
 });
 
+test("unclosed wikilinks stop at the newline and allow links on the next line", () => {
+  const doc = "intro\n\ntext " + "[".repeat(2000) + "\n[[Page]] x";
+  const links = marks(buildDecorations(mkState(doc, doc.length)), "ofm-internal-link");
+  assert.deepEqual(links.map((link) => doc.slice(link.from, link.to)), ["Page"]);
+});
+
 test("[[Page|Show]] shows alias, links to Page", () => {
   const doc = "[[Page|Show]] x";
   const set = buildDecorations(mkState(doc, doc.length));

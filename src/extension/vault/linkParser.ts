@@ -16,7 +16,6 @@
 const BACKTICK = 96; // `
 const HASH = 35; //    #
 const LBRACKET = 91; // [
-const RBRACKET = 93; // ]
 
 function isAlnum(ch: number): boolean {
   return (
@@ -165,18 +164,9 @@ function scanLine(
       i + 1 < len &&
       line.charCodeAt(i + 1) === LBRACKET
     ) {
-      let k = i + 2;
-      let close = -1;
-      while (k + 1 < len) {
-        if (
-          line.charCodeAt(k) === RBRACKET &&
-          line.charCodeAt(k + 1) === RBRACKET
-        ) {
-          close = k;
-          break;
-        }
-        k++;
-      }
+      const close = line.indexOf("]]", i + 2);
+      // No later opener on this line can close either. Tags are scanned below.
+      if (close < 0) break;
       if (close > i + 2) {
         const inner = line.slice(i + 2, close);
         const parts = splitWikiLink(inner);

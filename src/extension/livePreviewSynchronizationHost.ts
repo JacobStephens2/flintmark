@@ -35,6 +35,7 @@ const executeDocumentHistory = (async (command, document) => {
 
   const activateTarget = async () => {
     if (isTargetActive()) return;
+    const previousTab = vscode.window.tabGroups.activeTabGroup.activeTab;
     // Prefer a visible preview so activating it leaves the other panes in view.
     const groups = vscode.window.tabGroups.all;
     const group = groups.find(group => isLivePreviewTab(group.activeTab?.input, uri)) ??
@@ -43,6 +44,27 @@ const executeDocumentHistory = (async (command, document) => {
       await vscode.commands.executeCommand("vscode.openWith", document.uri, LIVE_PREVIEW_VIEW_TYPE, group.viewColumn);
     } else {
       await vscode.window.showTextDocument(document);
+    }
+
+    // The open command can finish before the extension host receives the
+    // active tab or group change. Stop if a different tab wins the switch.
+    const activationPending = () => {
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      return !isTargetActive() && (!tab || tab === previousTab);
+    };
+    if (activationPending()) {
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          clearTimeout(timeout);
+          tabs.dispose();
+          groups.dispose();
+          resolve();
+        };
+        const check = () => { if (!activationPending()) finish(); };
+        const tabs = vscode.window.tabGroups.onDidChangeTabs(check);
+        const groups = vscode.window.tabGroups.onDidChangeTabGroups(check);
+        const timeout = setTimeout(finish, 1000);
+      });
     }
   };
 

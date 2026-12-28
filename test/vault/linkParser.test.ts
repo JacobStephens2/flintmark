@@ -240,6 +240,12 @@ test("a wikilink needs BOTH closing brackets", () => {
   assert.deepEqual(targets("a [x]] b"), []); // only one [
 });
 
+test("unclosed wikilinks leave tags and subsequent lines available for scanning", () => {
+  const { links, tags } = parseNote("[".repeat(2000) + " #tag\n[[Page]]");
+  assert.deepEqual(links.map((link) => link.target), ["Page"]);
+  assert.deepEqual(tags.map((tag) => tag.tag), ["tag"]);
+});
+
 test("a ref immediately after a closed code span is extracted", () => {
   assert.deepEqual(tagNames("`c`#tag"), ["tag"]);
   assert.deepEqual(targets("`c`[[L]]"), ["L"]);
