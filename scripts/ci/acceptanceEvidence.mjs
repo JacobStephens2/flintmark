@@ -257,7 +257,12 @@ export function runAcceptance(expected, host) {
     return completed;
   } catch (error) {
     report.error = String(error?.stack || error);
-    save();
+    try {
+      save();
+    } catch (writeError) {
+      // Preserve the failure that stopped the run even if the summary cannot be updated.
+      if (error instanceof Error && Object.isExtensible(error)) error.summaryWriteError = writeError;
+    }
     throw error;
   }
 }
