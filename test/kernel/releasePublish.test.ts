@@ -361,11 +361,11 @@ function initPublishRepo(): PublishRepo {
   return { cwd, remote, commit };
 }
 
-// record: a well-behaved GitHub. target-main: the release target always reads
-// back as main. untagged: create returns an untagged draft. retarget-on-publish:
-// the target reads back as main once the release is public. drop-checksums:
-// only the VSIX upload lands.
-type PublishMode = "record" | "target-main" | "untagged" | "retarget-on-publish" | "drop-checksums";
+// How GitHub reports the release. record: as written. target-main: the target
+// always reads back as main. untagged: create returns an untagged draft.
+// retarget-on-publish: the target reads back as main once the release is public.
+// Failing commands are PublishFaults, not modes.
+type PublishMode = "record" | "target-main" | "untagged" | "retarget-on-publish";
 
 function installPublishFakes(cwd: string, mode: PublishMode): string {
   const bin = join(cwd, "bin");
@@ -415,7 +415,7 @@ if (args[1] === "create") {
 }
 if (args[1] === "upload") {
   const state = load();
-  state.assets.push(...(mode === "drop-checksums" ? [args[3]] : [args[3], args[4]]));
+  state.assets.push(...(process.env.GH_DROP_CHECKSUMS ? [args[3]] : [args[3], args[4]]));
   save(state);
   process.exit(0);
 }
@@ -452,7 +452,9 @@ function installCurlDecoy(cwd: string): string {
   return decoy;
 }
 
-type PublishFaults = { curlFails?: boolean; redraftFails?: boolean };
+// dropChecksums: only the VSIX upload lands. curlFails: no asset downloads.
+// redraftFails: returning a public release to draft fails.
+type PublishFaults = { dropChecksums?: boolean; curlFails?: boolean; redraftFails?: boolean };
 
 function runPublishStep(repo: PublishRepo, mode: PublishMode, verified = repo.commit, faults: PublishFaults = {}) {
   const bin = installPublishFakes(repo.cwd, mode);
@@ -483,6 +485,7 @@ function runPublishStep(repo: PublishRepo, mode: PublishMode, verified = repo.co
       GH_MODE: mode,
       CURL_LOG: curlLog,
       FLINTMARK_CURL_SHIM: join(bin, "curl"),
+      ...(faults.dropChecksums ? { GH_DROP_CHECKSUMS: "1" } : {}),
       ...(faults.curlFails ? { CURL_FAILS: "1" } : {}),
       ...(faults.redraftFails ? { GH_REDRAFT_FAILS: "1" } : {}),
     },
@@ -498,11 +501,15 @@ function redraftsAfterPublish(commands: string[][]): string[][] {
   return commands.slice(undraftAt + 1).filter((args) => args.includes("--draft=true"));
 }
 
-function assertReturnedToDraft(run: ReturnType<typeof runPublishStep>, reason: RegExp): void {
+function assertRedraftAttempted(run: ReturnType<typeof runPublishStep>, reason: RegExp): void {
   const output = `${run.result.stdout}\n${run.result.stderr}`;
   assert.notEqual(run.result.status, 0, output);
   assert.match(output, reason);
   assert.deepEqual(redraftsAfterPublish(run.commands), [["release", "edit", releaseTag, "--draft=true"]]);
+}
+
+function assertReturnedToDraft(run: ReturnType<typeof runPublishStep>, reason: RegExp): void {
+  assertRedraftAttempted(run, reason);
   assert.equal(run.release?.draft, true);
 }
 
@@ -553,7 +560,7 @@ test("the release publish step returns the release to draft when the published t
 test("the release publish step returns the release to draft when a published asset is missing", () => {
   const repo = initPublishRepo();
   try {
-    assertReturnedToDraft(runPublishStep(repo, "drop-checksums"), /GitHub Release missing asset SHA256SUMS\.txt/);
+    assertReturnedToDraft(runPublishStep(repo, "record", repo.commit, { dropChecksums: true }), /GitHub Release missing asset SHA256SUMS\.txt/);
   } finally {
     rmSync(repo.cwd, { recursive: true, force: true });
     rmSync(repo.remote, { recursive: true, force: true });
@@ -573,11 +580,9 @@ test("the release publish step returns the release to draft when an asset is not
 test("the release publish step still fails when returning the release to draft fails", () => {
   const repo = initPublishRepo();
   try {
-    const run = runPublishStep(repo, "drop-checksums", repo.commit, { redraftFails: true });
-    const output = `${run.result.stdout}\n${run.result.stderr}`;
-    assert.notEqual(run.result.status, 0, output);
-    assert.deepEqual(redraftsAfterPublish(run.commands), [["release", "edit", releaseTag, "--draft=true"]]);
-    assert.match(output, /could not return v1\.2\.3 to draft/);
+    const run = runPublishStep(repo, "record", repo.commit, { dropChecksums: true, redraftFails: true });
+    assertRedraftAttempted(run, /could not return v1\.2\.3 to draft/);
+    assert.equal(run.release?.draft, false);
   } finally {
     rmSync(repo.cwd, { recursive: true, force: true });
     rmSync(repo.remote, { recursive: true, force: true });

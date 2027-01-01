@@ -67,7 +67,9 @@ substituted after acceptance. The publish step fails if the release tag no
 longer resolves to the checkout commit acceptance already verified and to the
 candidate manifest's source commit, or if the GitHub Release target commit is
 not that same commit. If publishing or any check after it fails, the step
-returns the GitHub Release to draft before failing. It publishes two assets:
+returns the GitHub Release to draft before failing. If the log says it could
+not return the release to draft, run `gh release edit vX.Y.Z --draft=true`
+before investigating. It publishes two assets:
 
 - flintmark-X.Y.Z.vsix — the VS Code extension.
 - SHA256SUMS.txt — the VSIX checksum.

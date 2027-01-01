@@ -184,9 +184,9 @@ jobs:
             trap - EXIT
             if [ "$status" -ne 0 ]; then
               if gh release edit "$TAG" --draft=true; then
-                echo "::error::publication check failed; returned ${TAG} to draft"
+                echo "::error::publish step failed (exit ${status}); returned ${TAG} to draft"
               else
-                echo "::error::publication check failed and could not return ${TAG} to draft"
+                echo "::error::publish step failed (exit ${status}) and could not return ${TAG} to draft"
               fi
             fi
             exit "$status"
