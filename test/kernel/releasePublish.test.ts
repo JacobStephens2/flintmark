@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -361,7 +361,13 @@ function initPublishRepo(): PublishRepo {
   return { cwd, remote, commit };
 }
 
-function installPublishFakes(cwd: string, mode: "record" | "target-main" | "untagged"): string {
+// record: a well-behaved GitHub. target-main: the release target always reads
+// back as main. untagged: create returns an untagged draft. retarget-on-publish:
+// the target reads back as main once the release is public. drop-checksums:
+// only the VSIX upload lands.
+type PublishMode = "record" | "target-main" | "untagged" | "retarget-on-publish" | "drop-checksums";
+
+function installPublishFakes(cwd: string, mode: PublishMode): string {
   const bin = join(cwd, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
@@ -372,7 +378,7 @@ const mode = process.env.GH_MODE;
 function load() {
   return fs.existsSync(process.env.GH_STATE)
     ? JSON.parse(fs.readFileSync(process.env.GH_STATE, "utf8"))
-    : { created: false, tagName: "", targetCommitish: "", assets: [] };
+    : { created: false, tagName: "", targetCommitish: "", assets: [], draft: true };
 }
 function save(state) { fs.writeFileSync(process.env.GH_STATE, JSON.stringify(state)); }
 if (args[0] !== "release") process.exit(1);
@@ -386,7 +392,8 @@ if (args[1] === "view") {
       process.stdout.write(state.assets.join("\\n") + "\\n");
       process.exit(0);
     }
-    const target = mode === "target-main" ? "main" : state.targetCommitish;
+    const retargeted = mode === "target-main" || (mode === "retarget-on-publish" && !state.draft);
+    const target = retargeted ? "main" : state.targetCommitish;
     process.stdout.write(JSON.stringify({ tagName: state.tagName, targetCommitish: target }));
     process.exit(0);
   }
@@ -400,6 +407,7 @@ if (args[1] === "create") {
     tagName: untagged ? "untagged-abc123" : args[2],
     targetCommitish: target,
     assets: [],
+    draft: args.includes("--draft"),
   });
   const name = untagged ? "untagged-abc123" : args[2];
   process.stdout.write("https://github.com/example/flintmark/releases/tag/" + name + "\\n");
@@ -407,7 +415,7 @@ if (args[1] === "create") {
 }
 if (args[1] === "upload") {
   const state = load();
-  state.assets.push(args[3], args[4]);
+  state.assets.push(...(mode === "drop-checksums" ? [args[3]] : [args[3], args[4]]));
   save(state);
   process.exit(0);
 }
@@ -417,6 +425,11 @@ if (args[1] === "edit") {
   if (targetAt >= 0) state.targetCommitish = args[targetAt + 1];
   const tagAt = args.indexOf("--tag");
   if (tagAt >= 0) state.tagName = args[tagAt + 1];
+  if (args.includes("--draft=false")) state.draft = false;
+  if (args.includes("--draft=true")) {
+    if (process.env.GH_REDRAFT_FAILS && !state.draft) process.exit(1);
+    state.draft = true;
+  }
   save(state);
   process.exit(0);
 }
@@ -425,7 +438,7 @@ process.exit(1);
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(bin, "curl"), `const fs = require("fs");
 fs.appendFileSync(process.env.CURL_LOG, process.argv.slice(2).join(" ") + "\\n");
-process.exit(0);
+process.exit(process.env.CURL_FAILS ? 22 : 0);
 `, { mode: 0o755 });
   chmodSync(join(bin, "curl"), 0o755);
   return bin;
@@ -439,7 +452,9 @@ function installCurlDecoy(cwd: string): string {
   return decoy;
 }
 
-function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "untagged", verified = repo.commit) {
+type PublishFaults = { curlFails?: boolean; redraftFails?: boolean };
+
+function runPublishStep(repo: PublishRepo, mode: PublishMode, verified = repo.commit, faults: PublishFaults = {}) {
   const bin = installPublishFakes(repo.cwd, mode);
   const decoy = installCurlDecoy(repo.cwd);
   const log = join(repo.cwd, "gh.log");
@@ -450,7 +465,8 @@ function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "unt
   // Git Bash resolves `curl` to /usr/bin/curl before an extensionless shim, so
   // the public-download probe retried that curl and the step failed. Call the
   // Node double from this shell. The decoy is earlier on PATH and exits 1.
-  const script = `curl() { node "$FLINTMARK_CURL_SHIM" "$@"; }\n${runBlock("Create / update GitHub Release")}`;
+  // The download probe sleeps between retries; skip the waits.
+  const script = `curl() { node "$FLINTMARK_CURL_SHIM" "$@"; }\nsleep() { :; }\n${runBlock("Create / update GitHub Release")}`;
   const result = spawnSync("bash", ["-c", script], {
     cwd: repo.cwd,
     encoding: "utf8",
@@ -467,10 +483,27 @@ function runPublishStep(repo: PublishRepo, mode: "record" | "target-main" | "unt
       GH_MODE: mode,
       CURL_LOG: curlLog,
       FLINTMARK_CURL_SHIM: join(bin, "curl"),
+      ...(faults.curlFails ? { CURL_FAILS: "1" } : {}),
+      ...(faults.redraftFails ? { GH_REDRAFT_FAILS: "1" } : {}),
     },
   });
   const commands = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]);
-  return { result, commands };
+  const release = existsSync(state) ? JSON.parse(readFileSync(state, "utf8")) as { draft: boolean } : undefined;
+  return { result, commands, release };
+}
+
+function redraftsAfterPublish(commands: string[][]): string[][] {
+  const undraftAt = commands.findIndex((args) => args.includes("--draft=false"));
+  assert.ok(undraftAt >= 0, "expected the release to be published");
+  return commands.slice(undraftAt + 1).filter((args) => args.includes("--draft=true"));
+}
+
+function assertReturnedToDraft(run: ReturnType<typeof runPublishStep>, reason: RegExp): void {
+  const output = `${run.result.stdout}\n${run.result.stderr}`;
+  assert.notEqual(run.result.status, 0, output);
+  assert.match(output, reason);
+  assert.deepEqual(redraftsAfterPublish(run.commands), [["release", "edit", releaseTag, "--draft=true"]]);
+  assert.equal(run.release?.draft, true);
 }
 
 function ghCreated(commands: string[][]): boolean {
@@ -500,6 +533,51 @@ test("the release publish step publishes only at the verified checkout", () => {
     const undraftAt = commands.findIndex((args) => args.includes("--draft=false"));
     const checkedBeforePublish = commands.slice(0, undraftAt).some((args) => String(args[args.indexOf("--json") + 1] || "").includes("targetCommitish"));
     assert.equal(checkedBeforePublish, true);
+    assert.deepEqual(redraftsAfterPublish(commands), []);
+  } finally {
+    rmSync(repo.cwd, { recursive: true, force: true });
+    rmSync(repo.remote, { recursive: true, force: true });
+  }
+});
+
+test("the release publish step returns the release to draft when the published target check fails", () => {
+  const repo = initPublishRepo();
+  try {
+    assertReturnedToDraft(runPublishStep(repo, "retarget-on-publish"), /published release target is main/);
+  } finally {
+    rmSync(repo.cwd, { recursive: true, force: true });
+    rmSync(repo.remote, { recursive: true, force: true });
+  }
+});
+
+test("the release publish step returns the release to draft when a published asset is missing", () => {
+  const repo = initPublishRepo();
+  try {
+    assertReturnedToDraft(runPublishStep(repo, "drop-checksums"), /GitHub Release missing asset SHA256SUMS\.txt/);
+  } finally {
+    rmSync(repo.cwd, { recursive: true, force: true });
+    rmSync(repo.remote, { recursive: true, force: true });
+  }
+});
+
+test("the release publish step returns the release to draft when an asset is not publicly downloadable", () => {
+  const repo = initPublishRepo();
+  try {
+    assertReturnedToDraft(runPublishStep(repo, "record", repo.commit, { curlFails: true }), /not publicly downloadable/);
+  } finally {
+    rmSync(repo.cwd, { recursive: true, force: true });
+    rmSync(repo.remote, { recursive: true, force: true });
+  }
+});
+
+test("the release publish step still fails when returning the release to draft fails", () => {
+  const repo = initPublishRepo();
+  try {
+    const run = runPublishStep(repo, "drop-checksums", repo.commit, { redraftFails: true });
+    const output = `${run.result.stdout}\n${run.result.stderr}`;
+    assert.notEqual(run.result.status, 0, output);
+    assert.deepEqual(redraftsAfterPublish(run.commands), [["release", "edit", releaseTag, "--draft=true"]]);
+    assert.match(output, /could not return v1\.2\.3 to draft/);
   } finally {
     rmSync(repo.cwd, { recursive: true, force: true });
     rmSync(repo.remote, { recursive: true, force: true });
