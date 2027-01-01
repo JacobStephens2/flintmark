@@ -177,6 +177,21 @@ jobs:
           gh release upload "$TAG" "$VSIX" "$CHECKSUMS" --clobber
           git fetch --force --tags origin "$TAG"
           node scripts/check-release-publish.mjs release "$TAG" "$VERIFIED_COMMIT" || exit 1
+          # From here on the release may be public. If publishing or any check
+          # after it fails, return the release to draft before exiting non-zero.
+          return_to_draft() {
+            status=$?
+            trap - EXIT
+            if [ "$status" -ne 0 ]; then
+              if gh release edit "$TAG" --draft=true; then
+                echo "::error::publish step failed (exit ${status}); returned ${TAG} to draft"
+              else
+                echo "::error::publish step failed (exit ${status}) and could not return ${TAG} to draft"
+              fi
+            fi
+            exit "$status"
+          }
+          trap return_to_draft EXIT
           gh release edit "$TAG" --target "$COMMIT" --draft=false --latest
           git fetch --force --tags origin "$TAG"
           node scripts/check-release-publish.mjs release "$TAG" "$VERIFIED_COMMIT" || exit 1
